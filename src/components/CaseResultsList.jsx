@@ -103,7 +103,8 @@ function Field({ label, value, highlight }) {
     <div>
       <div className="text-[10px] uppercase text-gray-500 font-semibold mb-0.5">{label}</div>
       <pre
-        className={`font-mono rounded px-2 py-1 whitespace-pre-wrap break-all text-xs ${
+        translate="no"
+        className={`notranslate font-mono rounded px-2 py-1 whitespace-pre-wrap break-all text-xs ${
           highlight ? 'bg-red-100 text-red-900' : 'bg-white text-gray-800'
         }`}
       >

@@ -80,7 +80,8 @@ export default function CheatsheetDrawer({ cheatsheetMd, open, onToggle }) {
                   b.type === 'code' ? (
                     <pre
                       key={j}
-                      className="bg-gray-900 text-green-300 text-xs font-mono p-3 rounded-md overflow-x-auto whitespace-pre"
+                      translate="no"
+                      className="notranslate bg-gray-900 text-green-300 text-xs font-mono p-3 rounded-md overflow-x-auto whitespace-pre"
                     >
                       <code>{b.lines.join('\n')}</code>
                     </pre>

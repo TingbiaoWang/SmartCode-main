@@ -10,7 +10,8 @@ export default function TutorMarkdown({ text }) {
           return (
             <pre
               key={i}
-              className="bg-gray-900 text-green-300 text-xs font-mono p-2 rounded overflow-x-auto whitespace-pre"
+              translate="no"
+              className="notranslate bg-gray-900 text-green-300 text-xs font-mono p-2 rounded overflow-x-auto whitespace-pre"
             >
               {b.text}
             </pre>

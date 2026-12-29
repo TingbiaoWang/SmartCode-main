@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -64,12 +64,13 @@ function saveDraft(key, code) {
 
 function ProblemEditor({ id, draftKey }) {
   const navigate = useNavigate();
+  const editorRef = useRef(null);
 
   const [problem, setProblem] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
-  const [code, setCode] = useState('');
+  const [editorInitialValue, setEditorInitialValue] = useState('');
   const [language, setLanguage] = useState('python');
   const [activeTab, setActiveTab] = useState('description');
   const [consoleTab, setConsoleTab] = useState('testcases');
@@ -125,10 +126,10 @@ function ProblemEditor({ id, draftKey }) {
           const attempt = await problemsApi.myAttempt(id);
           if (!cancelled) {
             setReviewData(attempt);
-            setCode(attempt.submission.code || '');
+            setEditorInitialValue(attempt.submission.code || '');
           }
         } else {
-          setCode(readDraft(draftKey, data.starter_code_md || ''));
+          setEditorInitialValue(readDraft(draftKey, data.starter_code_md || ''));
           const preview = await problemsApi.hintPreview(id).catch(() => null);
           if (!cancelled && preview) {
             setHintPreview(preview);
@@ -148,17 +149,32 @@ function ProblemEditor({ id, draftKey }) {
     };
   }, [id, draftKey]);
 
-  const updateCode = (value) => {
-    setCode(value);
-    saveDraft(draftKey, value);
+  const updateCode = useCallback((value) => {
+    saveDraft(draftKey, value ?? '');
     setRunResult(null);
-  };
+  }, [draftKey]);
+
+  const handleEditorMount = useCallback((editor) => {
+    editorRef.current = editor;
+    configurePythonEditor(editor);
+  }, []);
+
+  const getCurrentCode = () => editorRef.current?.getValue() ?? editorInitialValue;
 
   const handleReset = () => {
-    if (confirm('Reset your code to the starter template?')) {
-      updateCode(initialCode);
-      saveDraft(draftKey, null);
+    if (!confirm('Reset your code to the starter template?')) return;
+
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (model) {
+      editor.pushUndoStop();
+      editor.executeEdits('reset', [{ range: model.getFullModelRange(), text: initialCode }]);
+      editor.pushUndoStop();
+    } else {
+      setEditorInitialValue(initialCode);
     }
+    setRunResult(null);
+    saveDraft(draftKey, null);
   };
 
   // Step 1: user clicks "Request Hint" -> we fetch the cost preview and open the confirm modal.
@@ -181,7 +197,7 @@ function ProblemEditor({ id, draftKey }) {
     setHintConfirm(false);
     setHintLoading(true);
     try {
-      const h = await problemsApi.hint(problem.problem_id, { code, language, level: hintLevel });
+      const h = await problemsApi.hint(problem.problem_id, { code: getCurrentCode(), language, level: hintLevel });
       setHint(h);
       setShowHint(true);
       setHintLevel((lvl) => Math.min(lvl + 1, 3));
@@ -201,6 +217,7 @@ function ProblemEditor({ id, draftKey }) {
     setRunning(true);
     setConsoleTab('result');
     try {
+      const code = getCurrentCode();
       const apiCall = mode === 'ai'
         ? problemsApi.runWithAi(problem.problem_id, { code, language })
         : problemsApi.run(problem.problem_id, { code, language });
@@ -219,7 +236,7 @@ function ProblemEditor({ id, draftKey }) {
     try {
       const result = await submissionsApi.create({
         problem_id: problem.problem_id,
-        code,
+        code: getCurrentCode(),
         language,
       });
       if (result.status === 'accepted') {
@@ -374,8 +391,9 @@ function ProblemEditor({ id, draftKey }) {
             <PanelGroup direction="vertical" className="h-full">
               <Panel defaultSize={58} minSize={25}>
                 <CodePanel
-                  code={code}
-                  setCode={updateCode}
+                  initialValue={editorInitialValue}
+                  onChange={updateCode}
+                  onMount={handleEditorMount}
                   language={language}
                   setLanguage={setLanguage}
                   onReset={handleReset}
@@ -550,8 +568,8 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
         <div key={i}>
           <h3 className="font-semibold text-gray-900 mb-2">Example {i + 1}:</h3>
           <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap">
-            <div><span className="text-gray-500">Input:</span> {c.input_blob}</div>
-            <div><span className="text-gray-500">Output:</span> {c.expected_blob}</div>
+            <div><span className="text-gray-500">Input:</span> <span translate="no" className="notranslate">{c.input_blob}</span></div>
+            <div><span className="text-gray-500">Output:</span> <span translate="no" className="notranslate">{c.expected_blob}</span></div>
           </div>
         </div>
       ))}
@@ -947,7 +965,7 @@ function SubmissionsTab({ submissions }) {
               </span>
             </button>
             {open && (
-              <pre className="bg-[#1e1e1e] text-gray-100 text-xs font-mono p-3 overflow-x-auto whitespace-pre">
+              <pre translate="no" className="notranslate bg-[#1e1e1e] text-gray-100 text-xs font-mono p-3 overflow-x-auto whitespace-pre">
                 {s.code}
               </pre>
             )}
@@ -961,7 +979,23 @@ function SubmissionsTab({ submissions }) {
 // ===========================================================================
 // Top right: Code editor panel (Monaco)
 // ===========================================================================
-function CodePanel({ code, setCode, language, setLanguage, onReset, readOnly = false }) {
+function configurePythonEditor(editor) {
+  editor.onKeyDown((event) => {
+    if (event.keyCode !== monaco.KeyCode.Enter || event.browserEvent.isComposing) return;
+
+    // Pending tokenization can make Monaco skip its Python auto-indent rules.
+    const tokenization = editor.getModel()?.tokenization;
+    if (!tokenization?.isCheapToTokenize || !tokenization?.forceTokenization) return;
+
+    for (const selection of editor.getSelections() ?? []) {
+      if (!tokenization.isCheapToTokenize(selection.startLineNumber)) {
+        tokenization.forceTokenization(selection.startLineNumber);
+      }
+    }
+  });
+}
+
+function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onReset, readOnly = false }) {
   return (
     <div className="flex flex-col h-full bg-[#1e1e1e]">
       <div className="flex items-center justify-between px-3 py-2 bg-[#252526] border-b border-black/30">
@@ -989,10 +1023,12 @@ function CodePanel({ code, setCode, language, setLanguage, onReset, readOnly = f
         )}
       </div>
 
-      <div className="flex-1 min-h-0">
+      <div translate="no" className="notranslate flex-1 min-h-0">
+        {/* Monaco owns live edits so React updates cannot overwrite newer keystrokes. */}
         <Editor
-          value={code}
-          onChange={(v) => setCode(v ?? '')}
+          defaultValue={initialValue}
+          onChange={onChange}
+          onMount={onMount}
           language="python"
           theme="vs-dark"
           options={{
@@ -1001,9 +1037,13 @@ function CodePanel({ code, setCode, language, setLanguage, onReset, readOnly = f
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             fontFamily: '"Fira Code", "Cascadia Code", "Menlo", "Consolas", monospace',
-            fontLigatures: true,
+            fontLigatures: false,
             automaticLayout: true,
             tabSize: 4,
+            insertSpaces: true,
+            detectIndentation: false,
+            autoIndent: 'full',
+            renderWhitespace: 'boundary',
             padding: { top: 12, bottom: 12 },
             renderLineHighlight: 'gutter',
             smoothScrolling: true,
@@ -1114,13 +1154,13 @@ function TestcasesView({ cases, hasHiddenTests, activeCase, setActiveCase, curre
       </div>
       <div>
         <label className="block text-xs font-semibold text-gray-500 mb-1">Input</label>
-        <pre className="bg-gray-50 border border-gray-200 rounded p-3 text-sm font-mono whitespace-pre-wrap">
+        <pre translate="no" className="notranslate bg-gray-50 border border-gray-200 rounded p-3 text-sm font-mono whitespace-pre-wrap">
           {current.input_blob}
         </pre>
       </div>
       <div>
         <label className="block text-xs font-semibold text-gray-500 mb-1">Expected</label>
-        <pre className="bg-gray-50 border border-gray-200 rounded p-3 text-sm font-mono whitespace-pre-wrap">
+        <pre translate="no" className="notranslate bg-gray-50 border border-gray-200 rounded p-3 text-sm font-mono whitespace-pre-wrap">
           {current.expected_blob}
         </pre>
       </div>
@@ -1227,7 +1267,7 @@ function AiEvaluationPanel({ result }) {
       {result.inferred_big_o && (
         <div className="rounded-md bg-white px-3 py-2 text-xs text-gray-700">
           <span className="font-semibold text-gray-500">Estimated time complexity: </span>
-          <code className="font-semibold text-indigo-700">{result.inferred_big_o}</code>
+          <code translate="no" className="notranslate font-semibold text-indigo-700">{result.inferred_big_o}</code>
         </div>
       )}
 

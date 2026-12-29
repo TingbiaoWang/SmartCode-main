@@ -980,6 +980,8 @@ function SubmissionsTab({ submissions }) {
 // Top right: Code editor panel (Monaco)
 // ===========================================================================
 function configurePythonEditor(editor) {
+  editor.getDomNode()?.setAttribute('translate', 'no');
+
   editor.onKeyDown((event) => {
     if (event.keyCode !== monaco.KeyCode.Enter || event.browserEvent.isComposing) return;
 
@@ -997,7 +999,7 @@ function configurePythonEditor(editor) {
 
 function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onReset, readOnly = false }) {
   return (
-    <div className="flex flex-col h-full bg-[#1e1e1e]">
+    <div translate="no" className="notranslate flex flex-col h-full bg-[#1e1e1e]">
       <div className="flex items-center justify-between px-3 py-2 bg-[#252526] border-b border-black/30">
         <select
           value={language}
@@ -1023,7 +1025,7 @@ function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onR
         )}
       </div>
 
-      <div translate="no" className="notranslate flex-1 min-h-0">
+      <div className="flex-1 min-h-0">
         {/* Monaco owns live edits so React updates cannot overwrite newer keystrokes. */}
         <Editor
           defaultValue={initialValue}
@@ -1033,6 +1035,7 @@ function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onR
           theme="vs-dark"
           options={{
             readOnly,
+            extraEditorClassName: 'notranslate',
             fontSize: 14,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,

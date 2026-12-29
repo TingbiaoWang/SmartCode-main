@@ -26,7 +26,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from . import client as llm_client
-from ..sandbox import PROBLEM_CONFIGS as _SANDBOX_CONFIGS, run_all_cases as _sandbox_run
+from ..sandbox import get_problem_config, run_all_cases as _sandbox_run
 
 log = logging.getLogger("ai_tutor.llm.evaluator")
 
@@ -229,7 +229,7 @@ def _run_sandbox(inp: EvaluationInput) -> dict[int, "object"]:
     don't have a sandbox config for this problem (newly-admin-created
     problem with no method/param mapping yet).
     """
-    if inp.problem_slug not in _SANDBOX_CONFIGS:
+    if get_problem_config(inp.problem_slug) is None:
         log.info(
             "No sandbox config for slug %r — falling back to LLM-only", inp.problem_slug
         )

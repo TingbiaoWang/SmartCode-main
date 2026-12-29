@@ -167,6 +167,7 @@ class ProblemDetail(BaseModel):
     skills: list[str]
     test_cases: list[TestCaseOut]  # visible cases only (sample + public)
     has_hidden_tests: bool
+    user_status: Literal["not_started", "attempted", "solved"] = "not_started"
 
 
 class HintRequestPayload(BaseModel):
@@ -198,13 +199,13 @@ class AiSolutionOut(BaseModel):
 
 class TutorMessageIn(BaseModel):
     role: Literal["tutor", "student"]
-    content: str
-    step_index: Optional[int] = None
+    content: str = Field(min_length=1, max_length=4000)
+    step_index: Optional[int] = Field(default=None, ge=1, le=6)
 
 
 class TutorTurnRequest(BaseModel):
-    history: list[TutorMessageIn] = []
-    student_message: Optional[str] = None  # null on the very first turn
+    history: list[TutorMessageIn] = Field(default_factory=list, max_length=40)
+    student_message: Optional[str] = Field(default=None, max_length=2000)
 
 
 class TutorTurnResponse(BaseModel):
@@ -213,6 +214,36 @@ class TutorTurnResponse(BaseModel):
     total_steps: int
     is_complete: bool
     source: Literal["llm", "heuristic"] = "llm"
+
+
+class CourseLessonOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    title: str
+    explanation: str
+    example: str
+    practice_topic: Optional[str] = None
+
+
+class CourseMessage(BaseModel):
+    role: Literal["student", "tutor"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class CourseQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    lesson_id: Optional[str] = None
+    history: list[CourseMessage] = Field(default_factory=list, max_length=16)
+
+
+class CourseAnswer(BaseModel):
+    answer: str
+    source: Literal["llm", "lesson"]
+
+
+class ExerciseGenerateRequest(BaseModel):
+    topic: Literal["auto", "numbers", "strings", "lists", "dictionaries"] = "auto"
+    difficulty: Literal["auto", "easy", "medium", "hard"] = "auto"
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +418,8 @@ class MyAttemptOut(BaseModel):
 class DiagnosticItemSubmit(BaseModel):
     """One question the user just answered. The backend grades it (LLM if available)."""
 
-    order_index: int
+    order_index: int = Field(ge=1)
+    question_id: Optional[str] = None
     skill_id: Optional[int] = None
     skill_name: Optional[str] = None  # legacy single-skill hint (kept for label/UI)
     # Multiple skills each question exercises. Replaces the single-skill model:
@@ -398,8 +430,8 @@ class DiagnosticItemSubmit(BaseModel):
     tested_skills: list[str] = Field(default_factory=list)
     problem_id: Optional[int] = None
     type: Literal["mcq", "coding"] = "mcq"
-    question: str = Field(min_length=1)
-    user_answer: str = ""
+    question: str = ""
+    user_answer: str = Field(default="", max_length=12000)
     correct_answer: Optional[str] = None  # canonical answer for MCQs; None for coding
     time_spent_seconds: int = Field(ge=0, default=0)
     hints_used: int = Field(ge=0, default=0)
@@ -407,6 +439,16 @@ class DiagnosticItemSubmit(BaseModel):
 
 class DiagnosticSubmit(BaseModel):
     items: list[DiagnosticItemSubmit] = Field(min_length=1)
+
+
+class DiagnosticQuestionOut(BaseModel):
+    id: str
+    skill: str
+    tested_skills: list[str]
+    difficulty: str
+    question: str
+    example: str
+    starter: str
 
 
 class DiagnosticItemResultOut(BaseModel):

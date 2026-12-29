@@ -40,17 +40,18 @@ export default function DashboardScreen() {
     };
   }, []);
 
+  const selectedSkillId = selectedSkill?.skill_id;
   useEffect(() => {
-    if (!selectedSkill) return;
+    if (!selectedSkillId) return;
     let cancelled = false;
     skillsApi
-      .mySkillHistory(selectedSkill.skill_id)
+      .mySkillHistory(selectedSkillId)
       .then((data) => !cancelled && setHistory(data))
       .catch(() => !cancelled && setHistory([]));
     return () => {
       cancelled = true;
     };
-  }, [selectedSkill?.skill_id]);
+  }, [selectedSkillId]);
 
   if (loading) return <FullPageSpinner />;
 

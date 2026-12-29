@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import require_diagnostic_complete
+from ..exercises import GENERATED_PREFIX
 from ..llm import recommender
 from ..models import (
     Problem,
@@ -104,7 +105,11 @@ def _build_catalogue(db: Session, user_id: int) -> list[recommender.CataloguePro
             )
         ).all()
     )
-    problems = db.scalars(select(Problem).where(Problem.is_active.is_(True))).all()
+    problems = db.scalars(
+        select(Problem).where(
+            Problem.is_active.is_(True), ~Problem.slug.startswith(GENERATED_PREFIX)
+        )
+    ).all()
 
     skills_by_problem: dict[int, list[str]] = {}
     rows = db.execute(

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Code, ChevronRight, BookOpen, CheckCircle2, Circle, CircleDashed, AlertCircle } from 'lucide-react';
 import { problemsApi } from '../../api/problems';
 import { recommendationsApi } from '../../api/recommendations';
@@ -17,6 +17,7 @@ const statusIcon = (s) => {
 
 export default function ProblemListScreen() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [problems, setProblems] = useState([]);
   const [recommendations, setRecommendations] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -50,6 +51,7 @@ export default function ProblemListScreen() {
 
   return (
     <div className="max-w-7xl mx-auto p-6">
+      <GeneratePractice key={searchParams.get('topic')} initialTopic={searchParams.get('topic')} />
       {recommendations.length > 0 && (
         <div className="mb-6">
           <div className="flex items-baseline justify-between mb-3">
@@ -184,6 +186,63 @@ export default function ProblemListScreen() {
         </div>
       </div>
     </div>
+  );
+}
+
+const PRACTICE_TOPICS = {
+  auto: 'Based on my skill profile',
+  numbers: 'Numbers and loops',
+  strings: 'Strings',
+  lists: 'Lists',
+  dictionaries: 'Dictionaries and sets',
+};
+
+function GeneratePractice({ initialTopic }) {
+  const navigate = useNavigate();
+  const [topic, setTopic] = useState(Object.hasOwn(PRACTICE_TOPICS, initialTopic) ? initialTopic : 'auto');
+  const [difficulty, setDifficulty] = useState('auto');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function handleGenerate(event) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const problem = await problemsApi.generate({ topic, difficulty });
+      navigate(`/problems/${problem.problem_id}`);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+      <h2 className="mb-3 font-semibold text-gray-800">Generate practice</h2>
+      <form onSubmit={handleGenerate} className="flex flex-wrap items-end gap-3">
+        <label className="space-y-1 text-sm text-gray-700">
+          <span className="block">Topic</span>
+          <select value={topic} onChange={(event) => setTopic(event.target.value)} className="rounded border border-gray-300 px-3 py-2">
+            {Object.entries(PRACTICE_TOPICS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-sm text-gray-700">
+          <span className="block">Difficulty</span>
+          <select value={difficulty} onChange={(event) => setDifficulty(event.target.value)} className="rounded border border-gray-300 px-3 py-2">
+            <option value="auto">Based on my level</option>
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+        </label>
+        <button type="submit" disabled={busy} className="rounded bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+          {busy ? 'Generating…' : 'Generate exercise'}
+        </button>
+      </form>
+      {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+    </section>
   );
 }
 

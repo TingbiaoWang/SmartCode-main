@@ -12,11 +12,20 @@ import {
   AlertCircle,
   Sparkles,
 } from 'lucide-react';
-import Editor from '@monaco-editor/react';
+import Editor, { loader } from '@monaco-editor/react';
+import * as monaco from 'monaco-editor/esm/vs/editor/edcore.main.js';
+import 'monaco-editor/esm/vs/basic-languages/python/python.contribution.js';
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { problemsApi } from '../../api/problems';
 import { submissionsApi } from '../../api/submissions';
+import CaseResultsList from '../../components/CaseResultsList';
+import TutorMarkdown from '../../components/TutorMarkdown';
 import CheatsheetDrawer from '../../components/CheatsheetDrawer';
+import { useAuth } from '../../context/AuthContext';
+
+globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
+loader.config({ monaco });
 
 const TABS = [
   { id: 'description', label: 'Description' },
@@ -30,8 +39,31 @@ const difficultyClass = (d) =>
                    'text-red-600';
 
 export default function EditorScreen() {
-  const navigate = useNavigate();
   const { id } = useParams();
+  const { user } = useAuth();
+  const draftKey = `smartcode:draft:${user.user_id}:${id}`;
+  return <ProblemEditor key={draftKey} id={id} draftKey={draftKey} />;
+}
+
+function readDraft(key, starter) {
+  try {
+    return localStorage.getItem(key) ?? starter;
+  } catch {
+    return starter;
+  }
+}
+
+function saveDraft(key, code) {
+  try {
+    if (code === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, code);
+  } catch {
+    // Storage may be disabled by the browser.
+  }
+}
+
+function ProblemEditor({ id, draftKey }) {
+  const navigate = useNavigate();
 
   const [problem, setProblem] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -96,7 +128,7 @@ export default function EditorScreen() {
             setCode(attempt.submission.code || '');
           }
         } else {
-          setCode(data.starter_code_md || '');
+          setCode(readDraft(draftKey, data.starter_code_md || ''));
           const preview = await problemsApi.hintPreview(id).catch(() => null);
           if (!cancelled && preview) {
             setHintPreview(preview);
@@ -114,12 +146,18 @@ export default function EditorScreen() {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, draftKey]);
+
+  const updateCode = (value) => {
+    setCode(value);
+    saveDraft(draftKey, value);
+    setRunResult(null);
+  };
 
   const handleReset = () => {
     if (confirm('Reset your code to the starter template?')) {
-      setCode(initialCode);
-      setRunResult(null);
+      updateCode(initialCode);
+      saveDraft(draftKey, null);
     }
   };
 
@@ -184,6 +222,7 @@ export default function EditorScreen() {
         language,
       });
       if (result.status === 'accepted') {
+        saveDraft(draftKey, null);
         navigate(`/feedback/${result.submission_id}`);
         return;
       }
@@ -335,7 +374,7 @@ export default function EditorScreen() {
               <Panel defaultSize={58} minSize={25}>
                 <CodePanel
                   code={code}
-                  setCode={(v) => { setCode(v); setRunResult(null); }}
+                  setCode={updateCode}
                   language={language}
                   setLanguage={setLanguage}
                   onReset={handleReset}
@@ -668,13 +707,13 @@ function SolutionsTab({ problem }) {
   }, [history, busy]);
 
   // Send a turn. Pass null for the very first call.
-  const sendTurn = async (studentMessage) => {
+  const sendTurn = async (studentMessage, previousHistory = history) => {
     setBusy(true);
     setError('');
     try {
-      const wireHistory = history.map((m) => ({
+      const wireHistory = previousHistory.slice(-40).map((m) => ({
         role: m.role,
-        content: m.content,
+        content: m.content.slice(0, 4000),
         step_index: m.step_index ?? null,
       }));
       const turn = await problemsApi.tutorTurn(problem.problem_id, {
@@ -706,7 +745,9 @@ function SolutionsTab({ problem }) {
     setHistory([]);
     setComplete(false);
     setError('');
-    sendTurn(null);
+    setStepIndex(0);
+    setInput('');
+    sendTurn(null, []);
   };
 
   const submitReply = (e) => {
@@ -801,6 +842,7 @@ function SolutionsTab({ problem }) {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={busy ? 'Tutor is thinking...' : 'Type your answer...'}
+                maxLength={2000}
                 disabled={busy}
                 className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-gray-50"
                 autoFocus
@@ -841,75 +883,6 @@ function TutorBubble({ role, content, stepIndex }) {
       </div>
     </div>
   );
-}
-
-function TutorMarkdown({ text }) {
-  // Reuse the same line+fence parser as the cheatsheet drawer / streamed transcript,
-  // but tuned for chat bubbles: keep paragraphs tight.
-  const blocks = parseStreamedMarkdown(text);
-  return (
-    <div className="space-y-2">
-      {blocks.map((b, i) => {
-        if (b.kind === 'h2' || b.kind === 'h3') {
-          return <p key={i} className="font-semibold text-indigo-800">{b.text}</p>;
-        }
-        if (b.kind === 'code') {
-          return (
-            <pre
-              key={i}
-              className="bg-gray-900 text-green-300 text-xs font-mono p-2 rounded overflow-x-auto whitespace-pre"
-            >
-              {b.text}
-            </pre>
-          );
-        }
-        return <p key={i} className="whitespace-pre-line">{b.text}</p>;
-      })}
-    </div>
-  );
-}
-
-function parseStreamedMarkdown(text) {
-  const blocks = [];
-  let buf = '';
-  const flushPara = () => {
-    if (buf.trim()) blocks.push({ kind: 'p', text: buf.trim() });
-    buf = '';
-  };
-  const lines = text.split('\n');
-  for (let li = 0; li < lines.length; li++) {
-    const line = lines[li];
-    if (line.startsWith('```')) {
-      flushPara();
-      // collect until next ``` or end
-      const fenceParts = [];
-      li++;
-      while (li < lines.length && !lines[li].startsWith('```')) {
-        fenceParts.push(lines[li]);
-        li++;
-      }
-      const unclosed = li >= lines.length; // hit end without closing fence
-      blocks.push({ kind: 'code', text: fenceParts.join('\n'), unclosed });
-      continue;
-    }
-    if (line.startsWith('## ')) {
-      flushPara();
-      blocks.push({ kind: 'h2', text: line.slice(3).trim() });
-      continue;
-    }
-    if (line.startsWith('### ')) {
-      flushPara();
-      blocks.push({ kind: 'h3', text: line.slice(4).trim() });
-      continue;
-    }
-    if (line.trim() === '') {
-      flushPara();
-      continue;
-    }
-    buf += (buf ? '\n' : '') + line;
-  }
-  flushPara();
-  return blocks;
 }
 
 function SubmissionsTab({ submissions }) {
@@ -1282,119 +1255,6 @@ function AiEvaluationPanel({ result }) {
         </div>
       )}
     </section>
-  );
-}
-
-// Reusable per-case list (also used on FeedbackScreen).
-export function CaseResultsList({ result }) {
-  const allPassed = result.all_passed ?? (result.passed_count === result.total_count);
-  return (
-    <div className="space-y-3">
-      <div
-        className={`flex items-center gap-2 text-sm font-semibold ${
-          allPassed ? 'text-green-700' : 'text-red-700'
-        }`}
-      >
-        {allPassed ? (
-          <CheckCircle2 className="w-5 h-5" />
-        ) : (
-          <XCircle className="w-5 h-5" />
-        )}
-        {allPassed ? 'All test cases passed' : `${result.passed_count}/${result.total_count} test cases passed`}
-        {result.source === 'sandbox' && (
-          <span className="ml-2 text-[10px] uppercase font-normal text-gray-500">plain run -- no AI commentary</span>
-        )}
-        {result.source === 'heuristic' && (
-          <span className="ml-2 text-[10px] uppercase font-normal text-gray-500">heuristic only (AI offline)</span>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        {result.cases.map((c) => (
-          <CaseResultRow key={c.case_index} c={c} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function CaseResultRow({ c }) {
-  return (
-    <div
-      className={`border rounded-lg overflow-hidden ${
-        c.passed ? 'border-green-200 bg-green-50/40' : 'border-red-200 bg-red-50/40'
-      }`}
-    >
-      <div
-        className={`px-3 py-1.5 text-xs font-semibold flex items-center justify-between ${
-          c.passed ? 'text-green-800' : 'text-red-800'
-        }`}
-      >
-        <span className="flex items-center gap-1.5">
-          {c.passed ? (
-            <CheckCircle2 className="w-4 h-4" />
-          ) : (
-            <XCircle className="w-4 h-4" />
-          )}
-          Case {c.case_index} — {c.passed ? 'Passed' : 'Failed'}
-        </span>
-        <span className="flex items-center gap-2">
-          {!c.passed && c.severity && <SeverityBadge severity={c.severity} />}
-          <span className="text-[10px] uppercase tracking-wide opacity-70">{c.visibility}</span>
-        </span>
-      </div>
-      <div className="px-3 pb-2 pt-1 grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
-        <Field label="Input" value={c.input_blob} />
-        <Field label="Expected" value={c.expected_blob} />
-        <Field label="Your output" value={c.predicted_output || '(no output)'} highlight={!c.passed} />
-      </div>
-      {c.explanation_md && !c.passed && (
-        <div className="px-3 pb-3 text-xs text-red-900 bg-red-50 border-t border-red-200">
-          <div className="flex items-start gap-2">
-            <AlertCircle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-            <span className="whitespace-pre-line">{c.explanation_md}</span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function SeverityBadge({ severity }) {
-  const styles =
-    severity === 'severe'
-      ? 'bg-red-200 text-red-900 border-red-300'
-      : severity === 'moderate'
-      ? 'bg-orange-200 text-orange-900 border-orange-300'
-      : 'bg-yellow-100 text-yellow-900 border-yellow-300';
-  return (
-    <span
-      className={`text-[10px] uppercase tracking-wide font-semibold border rounded px-1.5 py-0.5 ${styles}`}
-      title={
-        severity === 'severe'
-          ? 'Major bug — fundamental logic or crash'
-          : severity === 'moderate'
-          ? 'Missed edge case or partial logic gap'
-          : 'Minor mismatch — likely cosmetic'
-      }
-    >
-      {severity}
-    </span>
-  );
-}
-
-function Field({ label, value, highlight }) {
-  return (
-    <div>
-      <div className="text-[10px] uppercase text-gray-500 font-semibold mb-0.5">{label}</div>
-      <pre
-        className={`font-mono rounded px-2 py-1 whitespace-pre-wrap break-all text-xs ${
-          highlight ? 'bg-red-100 text-red-900' : 'bg-white text-gray-800'
-        }`}
-      >
-        {value}
-      </pre>
-    </div>
   );
 }
 

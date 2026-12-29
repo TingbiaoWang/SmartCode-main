@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +24,11 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
     llm_max_tokens: int = 4096
+
+    # Docker isolates untrusted submissions from the host. Local mode is useful
+    # for development on machines without Docker.
+    sandbox_mode: Literal["local", "docker"] = "local"
+    sandbox_image: str = "python:3.12-slim"
 
     # Absolute path to the Vite production build (the `dist/` folder).
     # When set, FastAPI serves it at /, so one process hosts both API and UI.

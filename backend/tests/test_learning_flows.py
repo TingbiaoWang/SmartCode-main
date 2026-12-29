@@ -190,7 +190,7 @@ def seeded_exercises(learning_client):
     database = app.dependency_overrides[get_db]()
     try:
         db = next(database)
-        assert seed_course_exercises(db) == 15
+        assert seed_course_exercises(db) == 165
         db.commit()
         assert seed_course_exercises(db) == 0
         problems = {

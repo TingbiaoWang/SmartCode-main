@@ -1,19 +1,14 @@
 """Curriculum exercises with independently specified test cases."""
 
-from dataclasses import dataclass
+from textwrap import dedent
 
-
-@dataclass(frozen=True)
-class Exercise:
-    slug: str
-    title: str
-    difficulty: str
-    statement: str
-    lesson: str
-    skills: tuple[str, ...]
-    solution: str
-    cases: tuple[tuple[object, object], ...]
-
+from . import (
+    catalogue_algorithms,
+    catalogue_applied,
+    catalogue_basics,
+    catalogue_structures,
+)
+from .catalogue_types import Exercise
 
 STARTER = "class Solution:\n    def solve(self, data):\n        # Write your solution here\n        pass\n"
 
@@ -240,9 +235,15 @@ EXERCISES = (
         "if not data:\n    return 0\nlow = high = best = data[0]\nfor value in data[1:]:\n    candidates = (value, low * value, high * value)\n    low, high = min(candidates), max(candidates)\n    best = max(best, high)\nreturn best",
         (([2, 3, -2, 4], 6), ([-2, 0, -1], 0), ([], 0), ([-2, 3, -4], 24), ([-3], -3)),
     ),
+) + (
+    catalogue_basics.EXERCISES
+    + catalogue_structures.EXERCISES
+    + catalogue_algorithms.EXERCISES
+    + catalogue_applied.EXERCISES
 )
 
 
 def reference_code(exercise: Exercise) -> str:
-    body = "\n".join(f"        {line}" for line in exercise.solution.splitlines())
+    solution = dedent(exercise.solution).strip("\n")
+    body = "\n".join(f"        {line}" for line in solution.splitlines())
     return f"class Solution:\n    def solve(self, data):\n{body}\n"

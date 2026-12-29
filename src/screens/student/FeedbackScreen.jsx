@@ -58,7 +58,7 @@ export default function FeedbackScreen() {
         { label: 'Edge Cases',      value: data.metrics.score_edge_cases },
         { label: 'Code Quality',    value: data.metrics.score_code_quality },
         { label: 'Time Complexity', value: data.metrics.score_time_complexity },
-      ]
+      ].filter((row) => data.grader_source !== 'heuristic' || row.label === 'Correctness')
     : [];
 
   const failingCases = (data.cases || []).filter((c) => !c.passed);
@@ -106,7 +106,7 @@ export default function FeedbackScreen() {
               </span>
             )}
             {data.grader_source === 'heuristic' && (
-              <span className="text-[10px] uppercase tracking-wide text-gray-500">heuristic only</span>
+              <span className="text-[10px] uppercase tracking-wide text-gray-500">AI review unavailable</span>
             )}
           </div>
           {data.score_adjustment && data.score_adjustment.raw_score > data.score_adjustment.final_score && (
@@ -131,7 +131,7 @@ export default function FeedbackScreen() {
           <div className="bg-red-50 border-l-4 border-red-500 p-4 mb-6 rounded-r">
             <p className="text-red-900 font-medium flex items-center gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
-              {failingCases.length} test case{failingCases.length === 1 ? '' : 's'} failed. Fix them and resubmit — you can't move on to the next problem until all tests pass.
+              {failingCases.length} test case{failingCases.length === 1 ? '' : 's'} failed. Fix them and resubmit to solve this problem.
             </p>
           </div>
         )}

@@ -1,32 +1,24 @@
-"""
-LLM-driven submission evaluator.
+"""Evaluate Python submissions using executed test cases and optional Gemini feedback.
 
-Given a problem (statement + test cases) and the user's code, ask the LLM to:
-  1) mentally execute the code on each test case and decide pass/fail
-  2) for FAILED cases, predict the actual output and explain how to fix it
-  3) produce overall scores (correctness, edge cases, code quality, time complexity)
-  4) write summary + feedback bullets
-
-Two flavors:
-  - `run_submission(...)`  — only visible (sample/public) cases, used by Run button
-  - `evaluate_submission(...)` — visible + hidden, used by Submit
-
-Heuristic fallback runs when the LLM is unavailable. It does NOT pretend
-to know whether the code is correct — it returns an honest "couldn't grade"
-result so the user knows the AI is offline.
+Run uses visible cases; Submit also uses hidden cases. The sandbox determines
+the test verdict, while Gemini provides explanations and qualitative scores.
 """
 
 from __future__ import annotations
 
 import ast
 import logging
-import re
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from . import client as llm_client
-from ..sandbox import get_problem_config, run_all_cases as _sandbox_run
+from ..sandbox import (
+    CaseExecutionResult,
+    execution_status,
+    get_problem_config,
+    run_all_cases as _sandbox_run,
+)
 
 log = logging.getLogger("ai_tutor.llm.evaluator")
 
@@ -64,7 +56,7 @@ class TestCaseResult(BaseModel):
     visibility: Literal["sample", "public", "hidden"]
     input_blob: str
     expected_blob: str
-    predicted_output: str  # what the LLM thinks the code returns
+    predicted_output: str  # actual sandbox output or execution error
     passed: bool
     explanation_md: str  # populated mainly when passed=False
     severity: Severity | None = None  # only meaningful when passed=False
@@ -91,39 +83,22 @@ class EvaluationResult(BaseModel):
     summary_md: str
     bullets: list[FeedbackBullet]
     source: Literal["llm", "heuristic"]
-    runtime_ms: int = 50
-    memory_kb: int = 10000
+    ai_message: str | None = None
+    runtime_ms: int = 0
+    memory_kb: int = 0
 
 
-_SYSTEM_PROMPT = """You are the grading engine for an adaptive programming tutor. A student submits a Python solution to a problem; your job is to decide whether it actually works on each test case and to teach them where it falls short.
+_SYSTEM_PROMPT = """You are the grading engine for an adaptive programming tutor. A student submits a Python solution to a problem; your job is to explain the executed test results and teach them where the solution falls short.
 
 For each submission you are given:
   - the problem statement and constraints
   - a list of test cases (input + expected output), each with a 1-based `case_index`
   - the student's code
 
-For EACH test case, mentally execute the student's code on that input and decide whether the produced output matches the expected output. Be honest - do NOT mark a case as passing just because the code looks reasonable. Common failure modes to flag:
-  - wrong return value, wrong shape, wrong type
-  - logical bugs (off-by-one, wrong sentinel, mishandled negatives/duplicates/empties)
-  - empty function body, just `pass`, or only re-printing the input
-  - missing the function signature the problem asks for
-  - exponential or otherwise poor time complexity on the given constraints
-  - missing edge-case handling (empty input, single element, max/min values)
-
-CHEATER / LUCKY-COINCIDENCE CHECK (do this FIRST, before grading any case):
-Decide whether the student's code is actually SOLVING the problem versus emitting a value that happens to match an expected output by coincidence. Flag ALL of the following as FAILED cases even when predicted_output == expected_blob:
-
-  1. Function body is just `return <literal>` (e.g. `return 5`, `return []`, `return True`, `return "abc"`) regardless of input.
-  2. Function body never references its parameters/arguments — it computes a value purely from constants and ignores `nums`, `target`, `head`, `s`, etc.
-  3. Function hardcodes lookups of sample inputs (`if n == 2: return 2; elif n == 3: return 3; ...`). A real solution must compute from input via a general algorithm, not enumerate sample answers.
-  4. Function returns an input unchanged when the problem clearly asks for a transformation (`return nums`, `return head`, `return s`).
-
-When ANY of these patterns is detected:
-  - For EVERY test case: set `passed=false`, `severity="severe"`, and `explanation_md` MUST start with: "This solution does not derive its answer from the input — <one-sentence reason>." `predicted_output` should still reflect what the code would actually produce.
-  - Set overall `status="wrong_answer"`, `score_correctness=0`, `score_edge_cases=0`.
-  - Add a `warn` bullet: "Hardcoded / constant-returning solutions are not accepted, even if they happen to match the sample outputs. Implement a real algorithm that uses the input."
-
-A coincidence is never a correct answer.
+Python has already executed every supplied test case. Its reported pass/fail, actual output,
+and errors are authoritative. Copy those results exactly, including results that happen
+to match a sample by coincidence. Explain failures with targeted hints. If code hardcodes
+outputs, ignores input, or has poor complexity, flag the issue in qualitative feedback.
 
 Scoring rubric (0-100 each):
   - score_correctness: % of test cases the code would pass. Be strict.
@@ -133,16 +108,16 @@ Scoring rubric (0-100 each):
 
 `status`:
   - "accepted" only if every test case passes
-  - "wrong_answer" if at least one fails
-  - "runtime_error" if the code would clearly raise (IndexError, ZeroDivisionError, etc.) on a likely input
-  - "compile_error" if the code is not syntactically valid Python
-  - "time_limit" if you can prove it would TLE on the given constraints (rare)
+  - "wrong_answer" if an executed case returns the wrong value
+  - "runtime_error" for an observed execution exception
+  - "compile_error" for an observed syntax error
+  - "time_limit" for an observed timeout
 
 `score` (overall): roughly 0.55*correctness + 0.15*edge_cases + 0.15*code_quality + 0.15*time_complexity, rounded.
 
 For each TestCaseResult:
   - `case_index`: copy verbatim from the input
-  - `predicted_output`: the EXACT output you believe the code would produce on this input (one line if possible; use the same format as `expected_blob`). For a runtime/compile error, put the error class + message here.
+  - `predicted_output`: the actual output reported by the sandbox (one line if possible; use the same format as `expected_blob`). For a runtime/compile error, put the error class + message here.
   - `passed`: true only if predicted_output is semantically equal to expected_blob
   - `explanation_md`: for FAILED cases, write 1-3 sentences explaining (a) what the code actually does on this input, (b) why that's wrong, (c) a concrete hint for fixing it. For PASSED cases, leave this empty string or a short positive note like "Handled correctly via X.".
   - `severity`: ONLY for FAILED cases — one of "minor", "moderate", "severe":
@@ -180,60 +155,47 @@ Respond with a single JSON object, no prose, no code fences:
 }"""
 
 
-def evaluate_submission(inp: EvaluationInput) -> EvaluationResult:
-    """
-    Evaluate a submission with the strongest signal we have:
-
-      1) The Python sandbox actually executes the code against each case
-         (when we have a config for this problem). Its pass/fail verdict is
-         authoritative — LLMs hallucinate, real interpreters don't.
-      2) The LLM (if available) layers qualitative judgement on top:
-         severity per failed case, per-axis scores (edge cases / code
-         quality / time complexity), summary, bullets. The LLM is informed
-         of the sandbox verdicts so its severity/explanations stay consistent.
-      3) The AST cheater backstop overrides the result if the code is just
-         `return <literal>` or never references its params — even if the
-         sandbox says "passed" (a constant can coincide with the expected
-         output by luck), the submission is rejected as not-actually-solving.
-    """
-    sandbox_results = _run_sandbox(inp)
-
+def evaluate_submission(
+    inp: EvaluationInput, *, enforce_cheat: bool = True
+) -> EvaluationResult:
+    """Execute each test first; Gemini adds qualitative feedback to the verdict."""
+    sandbox = _run_sandbox(inp)
+    baseline = _evaluate_from_sandbox_only(inp, sandbox)
+    result = baseline
     if llm_client.is_available():
         try:
-            result = _evaluate_with_llm(inp, sandbox_results)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("LLM submission evaluation failed, using sandbox-only: %s", exc)
-            result = _evaluate_from_sandbox_only(inp, sandbox_results)
+            review = _evaluate_with_llm(inp, sandbox)
+            result = _overlay_sandbox(review, baseline)
+        except llm_client.LLMError as exc:
+            result.ai_message = str(exc)
+        except Exception:
+            log.warning("Gemini review returned unusable data.")
+            result.ai_message = "Gemini could not complete the code review. Try again."
     else:
-        result = _evaluate_from_sandbox_only(inp, sandbox_results)
+        result.ai_message = (
+            "Gemini is not configured. Set GOOGLE_API_KEY to enable AI review."
+        )
 
-    # Overlay sandbox truth onto the case verdicts (covers the LLM path).
-    if sandbox_results:
-        result = _overlay_sandbox(result, sandbox_results)
-
-    # Cheater backstop: catches `return 5` even when the sandbox says it
-    # coincidentally matched.
     cheat = _detect_lucky_coincidence(inp.code)
     if cheat is not None:
-        result = _force_cheat_result(result, inp, cheat)
+        if enforce_cheat and result.status == "accepted":
+            return _force_cheat_result(result, inp, cheat)
+        result.bullets.append(
+            FeedbackBullet(kind="warn", text=f"Review this solution: {cheat}.")
+        )
     return result
 
 
 # ---- Sandbox helpers ----
 
 
-def _run_sandbox(inp: EvaluationInput) -> dict[int, "object"]:
+def _run_sandbox(inp: EvaluationInput) -> dict[int, CaseExecutionResult]:
     """Run all cases through the Python subprocess sandbox.
 
-    Returns {case_index: CaseExecutionResult}. Returns empty dict if we
-    don't have a sandbox config for this problem (newly-admin-created
-    problem with no method/param mapping yet).
+    Returns a mapping from case index to the execution result.
     """
     if get_problem_config(inp.problem_slug) is None:
-        log.info(
-            "No sandbox config for slug %r — falling back to LLM-only", inp.problem_slug
-        )
-        return {}
+        raise ValueError(f"No Python execution configuration for {inp.problem_slug}.")
     payload_cases = [
         {
             "case_index": c.case_index,
@@ -247,96 +209,50 @@ def _run_sandbox(inp: EvaluationInput) -> dict[int, "object"]:
 
 
 def _overlay_sandbox(
-    result: EvaluationResult, sandbox: dict[int, "object"]
+    review: EvaluationResult, baseline: EvaluationResult
 ) -> EvaluationResult:
-    """Override LLM verdicts with sandbox truth, then recompute aggregates."""
-    new_cases: list[TestCaseResult] = []
-    any_runtime_error = False
-    for c in result.cases:
-        sb = sandbox.get(c.case_index)
-        if sb is None:
-            new_cases.append(c)
-            continue
-        if sb.timed_out:
-            any_runtime_error = True
-        predicted = sb.actual_output or (sb.error or "(no output)")
-        if sb.passed:
-            # Real interpreter says it works. Drop any LLM-fabricated explanation.
-            new_cases.append(
-                c.model_copy(
+    """Retain the measured cases, counts, outputs and status for every AI review."""
+    annotations = {case.case_index: case for case in review.cases}
+    cases = []
+    consistent = True
+    for case in baseline.cases:
+        annotation = annotations.get(case.case_index)
+        if annotation and annotation.passed == case.passed:
+            if not case.passed and annotation.explanation_md:
+                case = case.model_copy(
                     update={
-                        "passed": True,
-                        "predicted_output": predicted,
-                        "explanation_md": (
-                            ""
-                            if c.explanation_md and not c.passed
-                            else c.explanation_md
-                        ),
-                        "severity": None,
+                        "explanation_md": case.explanation_md
+                        + "\n\n"
+                        + annotation.explanation_md,
+                        "severity": annotation.severity or case.severity,
                     }
                 )
-            )
         else:
-            # Real failure. Keep the LLM's explanation if it has one, else build
-            # a tight one from the sandbox error.
-            if c.explanation_md and not c.passed:
-                exp = c.explanation_md
-            elif sb.error:
-                exp = (
-                    f"Got `{predicted}` (expected `{sb.expected_output}`). "
-                    f"The code raised {sb.error.split(':', 1)[0]} on this input."
-                )
-            else:
-                exp = (
-                    f"Got `{predicted}`, expected `{sb.expected_output}`. "
-                    "Trace your algorithm on this input to find the divergence."
-                )
-            severity = c.severity or _infer_severity_from_visibility(
-                c.visibility, sb.error
-            )
-            new_cases.append(
-                c.model_copy(
-                    update={
-                        "passed": False,
-                        "predicted_output": predicted,
-                        "explanation_md": exp,
-                        "severity": severity,
-                    }
-                )
-            )
+            consistent = False
+        cases.append(case)
 
-    passed = sum(1 for c in new_cases if c.passed)
-    total = len(new_cases) or result.total_count
-    new_status = (
-        "accepted"
-        if passed == total
-        else ("runtime_error" if any_runtime_error else "wrong_answer")
-    )
-    new_correctness = round(100 * passed / total) if total else 0
-    new_score = round(
-        0.55 * new_correctness
-        + 0.15 * result.score_edge_cases
-        + 0.15 * result.score_code_quality
-        + 0.15 * result.score_time_complexity
-    )
+    if not consistent:
+        baseline.ai_message = "Gemini returned inconsistent test feedback. The measured Python results are shown below."
+        return baseline
 
-    # Aggregate sandbox metrics across cases: sum runtime, peak across memory.
-    runtime_ms = sum(int(getattr(sb, "elapsed_ms", 0) or 0) for sb in sandbox.values())
-    memory_kb = max(
-        (int(getattr(sb, "peak_memory_kb", 0) or 0) for sb in sandbox.values()),
-        default=0,
+    score = round(
+        0.55 * baseline.score_correctness
+        + 0.15 * review.score_edge_cases
+        + 0.15 * review.score_code_quality
+        + 0.15 * review.score_time_complexity
     )
-
-    return result.model_copy(
+    summary = f"Python tests: {baseline.passed_count}/{baseline.total_count} passed. {review.summary_md}"
+    return review.model_copy(
         update={
-            "cases": new_cases,
-            "passed_count": passed,
-            "total_count": total,
-            "status": new_status,
-            "score": max(0, min(100, new_score)),
-            "score_correctness": new_correctness,
-            "runtime_ms": runtime_ms or result.runtime_ms,
-            "memory_kb": memory_kb or result.memory_kb,
+            "cases": cases,
+            "passed_count": baseline.passed_count,
+            "total_count": baseline.total_count,
+            "status": baseline.status,
+            "score": 0 if baseline.status == "compile_error" else score,
+            "score_correctness": baseline.score_correctness,
+            "summary_md": summary,
+            "runtime_ms": baseline.runtime_ms,
+            "memory_kb": baseline.memory_kb,
         }
     )
 
@@ -353,15 +269,13 @@ def _infer_severity_from_visibility(visibility: str, error: str | None) -> Sever
 
 
 def _evaluate_from_sandbox_only(
-    inp: EvaluationInput, sandbox: dict[int, "object"]
+    inp: EvaluationInput, sandbox: dict[int, CaseExecutionResult]
 ) -> EvaluationResult:
-    """Build a result from sandbox alone (LLM offline / no config)."""
+    """Build a result from measured execution before requesting AI feedback."""
     cases: list[TestCaseResult] = []
     for c in inp.cases:
         sb = sandbox.get(c.case_index)
         if sb is None:
-            # No sandbox config — record honest "not evaluated" and let
-            # the LLM-offline heuristic shape the rest.
             cases.append(
                 TestCaseResult(
                     case_index=c.case_index,
@@ -371,7 +285,7 @@ def _evaluate_from_sandbox_only(
                     expected_blob=c.expected_blob,
                     predicted_output="(not evaluated)",
                     passed=False,
-                    explanation_md="No sandbox config for this problem and the LLM grader is offline.",
+                    explanation_md="Python did not return an execution result for this case.",
                     severity="moderate",
                 )
             )
@@ -399,17 +313,15 @@ def _evaluate_from_sandbox_only(
         )
 
     passed = sum(1 for c in cases if c.passed)
-    total = len(cases) or 1
-    status = "accepted" if passed == total else "wrong_answer"
-    correctness = round(100 * passed / total)
+    total = len(cases)
+    status = execution_status(list(sandbox.values()))
+    if len(sandbox) != total:
+        status = "runtime_error"
+    correctness = round(100 * passed / total) if total else 0
     bullets = [
         FeedbackBullet(
             kind="good" if passed == total else "warn",
-            text=(
-                f"{passed}/{total} test cases passed in the Python sandbox."
-                if not sandbox
-                else f"{passed}/{total} test cases passed in the Python sandbox."
-            ),
+            text=f"{passed}/{total} test cases passed in the Python sandbox.",
         ),
         FeedbackBullet(
             kind="warn",
@@ -421,11 +333,11 @@ def _evaluate_from_sandbox_only(
         passed_count=passed,
         total_count=total,
         status=status,
-        score=correctness,  # without LLM axes, just correctness
+        score=correctness,  # measured pass rate
         score_correctness=correctness,
-        score_edge_cases=correctness,  # placeholder — no LLM signal
-        score_code_quality=70,
-        score_time_complexity=70,
+        score_edge_cases=0,
+        score_code_quality=0,
+        score_time_complexity=0,
         inferred_big_o=None,
         summary_md=(
             f"Sandbox-only grading: {passed}/{total} cases pass. "
@@ -433,15 +345,11 @@ def _evaluate_from_sandbox_only(
         ),
         bullets=bullets,
         source="heuristic",
-        runtime_ms=sum(
-            int(getattr(sb, "elapsed_ms", 0) or 0) for sb in sandbox.values()
-        )
-        or 50,
+        runtime_ms=sum(sb.elapsed_ms for sb in sandbox.values()),
         memory_kb=max(
-            (int(getattr(sb, "peak_memory_kb", 0) or 0) for sb in sandbox.values()),
+            (sb.peak_memory_kb for sb in sandbox.values()),
             default=0,
-        )
-        or 10000,
+        ),
     )
 
 
@@ -478,9 +386,10 @@ def _detect_lucky_coincidence(code: str) -> str | None:
                 f"the function body is just `return {ret.value!r}` regardless of input"
             )
         if (
-            isinstance(ret, (ast.List, ast.Dict, ast.Set, ast.Tuple))
+            isinstance(ret, (ast.List, ast.Set, ast.Tuple))
             and not ret.elts
-            and not getattr(ret, "keys", None)
+            or isinstance(ret, ast.Dict)
+            and not ret.keys
         ):
             return "the function body is just `return <empty container>` regardless of input"
 
@@ -546,6 +455,7 @@ def _force_cheat_result(
         ),
         bullets=[cheat_bullet, *other_bullets],
         source=result.source,
+        ai_message=result.ai_message,
         runtime_ms=result.runtime_ms,
         memory_kb=result.memory_kb,
     )
@@ -553,22 +463,28 @@ def _force_cheat_result(
 
 def run_submission(inp: EvaluationInput) -> EvaluationResult:
     """Lightweight Run: same evaluator, but the caller only supplies visible cases."""
-    return evaluate_submission(inp)
+    return evaluate_submission(inp, enforce_cheat=False)
 
 
 # --------------------------- LLM path ---------------------------
 
 
 def _evaluate_with_llm(
-    inp: EvaluationInput, sandbox: dict[int, "object"] | None = None
+    inp: EvaluationInput, sandbox: dict[int, CaseExecutionResult]
 ) -> EvaluationResult:
-    user_text = _build_user_prompt(inp, sandbox or {})
-    raw = llm_client.call_json(system=_SYSTEM_PROMPT, user=user_text, max_tokens=8192)
+    user_text = _build_user_prompt(inp, sandbox)
+    raw = llm_client.call_json(system=_SYSTEM_PROMPT, user=user_text, max_tokens=4096)
+    metrics = ("score_edge_cases", "score_code_quality", "score_time_complexity")
+    if not all(isinstance(raw.get(metric), (int, float)) for metric in metrics):
+        raise llm_client.LLMError(
+            "Gemini did not return complete code review scores. Try again."
+        )
 
-    total = max(1, len(inp.cases))
+    total = len(inp.cases)
     cases_by_idx = {c.case_index: c for c in inp.cases}
 
     cases_out: list[TestCaseResult] = []
+    seen: set[int] = set()
     for entry in raw.get("cases") or []:
         if not isinstance(entry, dict):
             continue
@@ -577,9 +493,14 @@ def _evaluate_with_llm(
         except (TypeError, ValueError):
             continue
         snap = cases_by_idx.get(idx)
-        if snap is None:
+        if snap is None or idx in seen:
+            raise llm_client.LLMError(
+                "Gemini returned invalid or duplicate case IDs. Try again."
+            )
+        if not isinstance(entry.get("passed"), bool):
             continue
-        passed = bool(entry.get("passed", False))
+        seen.add(idx)
+        passed = entry["passed"]
         sev_raw = entry.get("severity")
         severity = sev_raw if sev_raw in ("minor", "moderate", "severe") else None
         if passed:
@@ -601,23 +522,9 @@ def _evaluate_with_llm(
                 severity=severity,
             )
         )
-    # Make sure every input case is present in the output (LLM may drop some).
-    seen = {r.case_index for r in cases_out}
-    for snap in inp.cases:
-        if snap.case_index in seen:
-            continue
-        cases_out.append(
-            TestCaseResult(
-                case_index=snap.case_index,
-                name=snap.name,
-                visibility=snap.visibility,
-                input_blob=snap.input_blob,
-                expected_blob=snap.expected_blob,
-                predicted_output="(not evaluated)",
-                passed=False,
-                explanation_md="The grader did not return a verdict for this case.",
-                severity="moderate",
-            )
+    if seen != set(cases_by_idx):
+        raise llm_client.LLMError(
+            "Gemini did not return feedback for every test case. Try again."
         )
     cases_out.sort(key=lambda c: c.case_index)
 
@@ -665,7 +572,9 @@ def _evaluate_with_llm(
     )
 
 
-def _build_user_prompt(inp: EvaluationInput, sandbox: dict[int, "object"]) -> str:
+def _build_user_prompt(
+    inp: EvaluationInput, sandbox: dict[int, CaseExecutionResult]
+) -> str:
     parts = [
         f"# Problem: {inp.problem_title} ({inp.difficulty})\n",
         f"## Statement\n{inp.statement_md}\n",
@@ -699,8 +608,7 @@ def _build_user_prompt(inp: EvaluationInput, sandbox: dict[int, "object"]) -> st
     parts.append(
         f"\n## Student submission ({inp.language})\n```{inp.language}\n{inp.code}\n```\n"
         "\nNow grade it. For each test case, copy the sandbox verdict into `passed`, "
-        "set `predicted_output` to the sandbox's actual output (or your best guess if "
-        "no sandbox row), and write a useful `explanation_md` for failures. "
+        "set `predicted_output` to the sandbox's actual output, and write a useful `explanation_md` for failures. "
         "Respond with the JSON object specified in your system instructions."
     )
     return "\n".join(parts)
@@ -712,146 +620,6 @@ def _default_overall(raw: dict[str, Any]) -> int:
     qual = _clamp_int(raw.get("score_code_quality"), 0, 100)
     timec = _clamp_int(raw.get("score_time_complexity"), 0, 100)
     return round(0.55 * corr + 0.15 * edge + 0.15 * qual + 0.15 * timec)
-
-
-# --------------------------- Heuristic fallback ---------------------------
-
-_STUB_PATTERNS = (
-    re.compile(r"^\s*pass\s*$", re.MULTILINE),
-    re.compile(r"#\s*Write your solution here", re.IGNORECASE),
-    re.compile(r"#\s*your code here", re.IGNORECASE),
-    re.compile(r"#\s*TODO", re.IGNORECASE),
-)
-
-
-def _evaluate_with_heuristic(inp: EvaluationInput) -> EvaluationResult:
-    """Honest heuristic: we don't try to predict the code's output."""
-    code = inp.code or ""
-    stripped = code.strip()
-    total = max(1, len(inp.cases))
-
-    compile_error: str | None = None
-    try:
-        compile(code, "<submission>", "exec")
-    except SyntaxError as exc:
-        compile_error = str(exc)
-
-    has_return = re.search(r"\breturn\b", code) is not None
-    has_solution_class = "class Solution" in code
-    looks_like_stub = (
-        not stripped
-        or len(stripped) < 30
-        or (any(p.search(code) for p in _STUB_PATTERNS) and not has_return)
-    )
-
-    # Build per-case rows (all failing, with a generic explanation)
-    def case_rows(reason: str, sev: Severity = "severe") -> list[TestCaseResult]:
-        return [
-            TestCaseResult(
-                case_index=c.case_index,
-                name=c.name,
-                visibility=c.visibility,
-                input_blob=c.input_blob,
-                expected_blob=c.expected_blob,
-                predicted_output="(not evaluated)",
-                passed=False,
-                explanation_md=reason,
-                severity=sev,
-            )
-            for c in inp.cases
-        ]
-
-    if compile_error:
-        return EvaluationResult(
-            cases=case_rows(f"Code didn't compile: {compile_error}"),
-            passed_count=0,
-            total_count=total,
-            status="compile_error",
-            score=0,
-            score_correctness=0,
-            score_edge_cases=0,
-            score_code_quality=10,
-            score_time_complexity=0,
-            inferred_big_o=None,
-            summary_md=f"Your code didn't compile: `{compile_error[:120]}`.",
-            bullets=[
-                FeedbackBullet(kind="warn", text=f"Syntax error: {compile_error}"),
-                FeedbackBullet(kind="warn", text="Fix the syntax error and resubmit."),
-            ],
-            source="heuristic",
-        )
-
-    if looks_like_stub:
-        return EvaluationResult(
-            cases=case_rows(
-                "The function body is empty or only contains placeholder comments."
-            ),
-            passed_count=0,
-            total_count=total,
-            status="wrong_answer",
-            score=10,
-            score_correctness=0,
-            score_edge_cases=0,
-            score_code_quality=30,
-            score_time_complexity=0,
-            inferred_big_o=None,
-            summary_md="Your submission looks like the starter template, not a real solution.",
-            bullets=[
-                FeedbackBullet(
-                    kind="warn",
-                    text="The function body is empty or only contains placeholder comments.",
-                ),
-                FeedbackBullet(
-                    kind="warn", text="Implement the function and resubmit."
-                ),
-            ],
-            source="heuristic",
-        )
-
-    reason = (
-        "The AI grader is unavailable and the offline scorer can't execute code. "
-        "We can't confirm this case passes — set GOOGLE_API_KEY for real grading."
-    )
-    return EvaluationResult(
-        cases=case_rows(reason),
-        passed_count=0,
-        total_count=total,
-        status="wrong_answer",
-        score=40,
-        score_correctness=30,
-        score_edge_cases=40,
-        score_code_quality=70 if has_solution_class else 60,
-        score_time_complexity=50,
-        inferred_big_o=None,
-        summary_md=(
-            "We received your submission but couldn't fully grade it. The AI grader "
-            "is unavailable, and the offline scorer can't actually run the code. "
-            "Add a GOOGLE_API_KEY to enable real grading."
-        ),
-        bullets=[
-            FeedbackBullet(
-                kind="warn",
-                text="Real evaluation requires either the LLM grader (GOOGLE_API_KEY) or a code-execution sandbox; neither is active.",
-            ),
-            FeedbackBullet(
-                kind="good" if has_return else "warn",
-                text=(
-                    "Your code does have a return statement."
-                    if has_return
-                    else "I didn't find a `return` in your code — make sure your function actually returns a result."
-                ),
-            ),
-            FeedbackBullet(
-                kind="good" if has_solution_class else "warn",
-                text=(
-                    "You defined a Solution class as expected."
-                    if has_solution_class
-                    else "Wrap your code in a `Solution` class for LeetCode-style problems."
-                ),
-            ),
-        ],
-        source="heuristic",
-    )
 
 
 # --------------------------- small helpers ---------------------------------

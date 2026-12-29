@@ -17,9 +17,10 @@ import logging
 import re
 from typing import Any, Iterator
 
+import httpx
 from google import genai
-from google.genai import types as genai_types
 from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 from ..config import settings
 
@@ -30,6 +31,26 @@ class LLMError(RuntimeError):
     """Raised when an LLM call fails for any reason (no key, network, bad JSON)."""
 
 
+def _request_error(exc: Exception) -> LLMError:
+    if isinstance(exc, genai_errors.APIError):
+        messages = {
+            400: "Gemini rejected the model or request configuration. Check LLM_MODEL.",
+            401: "Gemini authentication failed. Check GOOGLE_API_KEY.",
+            403: "Gemini access was denied. Check the API key and project permissions.",
+            404: "The configured Gemini model is unavailable. Check LLM_MODEL.",
+            429: "Gemini rate limit or quota reached. Try again later.",
+        }
+        message = messages.get(exc.code, "Gemini service is temporarily unavailable.")
+    elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        message = "Gemini request timed out. Try again or check your network."
+    elif isinstance(exc, (httpx.TransportError, OSError)):
+        message = "Could not connect to Gemini. Check your internet connection."
+    else:
+        message = "Gemini could not complete the request. Try again."
+    log.warning("%s (%s)", message, type(exc).__name__)
+    return LLMError(message)
+
+
 _client: genai.Client | None = None
 
 
@@ -38,13 +59,31 @@ def _get_client() -> genai.Client:
     if _client is None:
         if not settings.llm_enabled:
             raise LLMError("GOOGLE_API_KEY is not set; LLM features are disabled.")
-        _client = genai.Client(api_key=settings.google_api_key)
+        _client = genai.Client(
+            api_key=settings.google_api_key,
+            http_options=genai_types.HttpOptions(
+                timeout=settings.llm_timeout_seconds * 1000,
+                retry_options=genai_types.HttpRetryOptions(
+                    attempts=settings.llm_retry_attempts,
+                    http_status_codes=[429, 500, 502, 503, 504],
+                ),
+            ),
+        )
     return _client
 
 
 def is_available() -> bool:
     """Cheap check used by callers to decide whether to even try the LLM path."""
     return settings.llm_enabled
+
+
+def _thinking_config() -> genai_types.ThinkingConfig | None:
+    model = settings.llm_model.lower()
+    if model.startswith("gemini-2.5-flash"):
+        return genai_types.ThinkingConfig(thinking_budget=0)
+    if model.startswith("gemini-3") and "flash" in model:
+        return genai_types.ThinkingConfig(thinking_level="MINIMAL")
+    return None
 
 
 def call_json(
@@ -59,17 +98,12 @@ def call_json(
     if not is_available():
         raise LLMError("LLM not configured.")
 
-    # NOTE on `thinking_budget=0`:
-    # Gemini 2.5 models default to "thinking mode" which eats output tokens
-    # internally before producing a response. For structured JSON outputs we
-    # don't need a thinking budget — disabling it ensures the full
-    # max_output_tokens is available for the actual JSON body.
     config = genai_types.GenerateContentConfig(
         system_instruction=system,
         response_mime_type="application/json",
         max_output_tokens=max_tokens or settings.llm_max_tokens,
         temperature=0.4,
-        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
+        thinking_config=_thinking_config(),
     )
 
     try:
@@ -78,12 +112,10 @@ def call_json(
             contents=user,
             config=config,
         )
-    except genai_errors.APIError as exc:
-        log.warning("Gemini API error: %s", exc)
-        raise LLMError(f"LLM call failed: {exc}") from exc
-    except Exception as exc:  # network errors etc.
-        log.warning("LLM call error: %s", exc)
-        raise LLMError(f"LLM call failed: {exc}") from exc
+    except LLMError:
+        raise
+    except Exception as exc:
+        raise _request_error(exc) from exc
 
     text = (response.text or "").strip()
     if not text:
@@ -112,7 +144,7 @@ def call_text_stream(
         system_instruction=system,
         max_output_tokens=max_tokens or settings.llm_max_tokens,
         temperature=temperature,
-        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
+        thinking_config=_thinking_config(),
     )
 
     try:
@@ -125,12 +157,10 @@ def call_text_stream(
             text = getattr(chunk, "text", None)
             if text:
                 yield text
-    except genai_errors.APIError as exc:
-        log.warning("Gemini streaming API error: %s", exc)
-        raise LLMError(f"LLM stream failed: {exc}") from exc
-    except Exception as exc:  # network / SDK errors
-        log.warning("LLM streaming error: %s", exc)
-        raise LLMError(f"LLM stream failed: {exc}") from exc
+    except LLMError:
+        raise
+    except Exception as exc:
+        raise _request_error(exc) from exc
 
 
 def _extract_first_json_object(text: str) -> dict[str, Any]:
@@ -186,6 +216,4 @@ def _extract_first_json_object(text: str) -> dict[str, Any]:
                         break  # try the next opening brace
         start = text.find("{", start + 1)
 
-    raise LLMError(
-        f"LLM did not return valid JSON. Raw text (first 200 chars): {text[:200]}"
-    )
+    raise LLMError("Gemini returned an invalid structured response. Try again.")

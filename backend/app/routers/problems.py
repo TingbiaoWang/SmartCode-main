@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -193,10 +193,7 @@ def list_problems(
     Problems visible to the current user.
 
     - Admins see the entire catalogue.
-    - Students see only the problems they've already touched (attempted or
-      solved) PLUS any problem that has been recommended to them at some
-      point. The journey expands as the LLM recommends new problems after
-      each accepted submission — students don't get a browseable catalog.
+    - Students can browse the fixed curriculum and their own generated exercises.
     """
     status_rows = db.execute(
         select(
@@ -217,12 +214,13 @@ def list_problems(
                 )
             ).all()
         }
-        touched_ids = set(status_by_pid.keys())
-        visible_ids = recommended_ids | touched_ids
-        if not visible_ids:
-            return []
         problems = db.scalars(
-            base.where(Problem.problem_id.in_(visible_ids)).order_by(Problem.problem_id)
+            base.where(
+                or_(
+                    ~Problem.slug.startswith(GENERATED_PREFIX),
+                    Problem.problem_id.in_(recommended_ids),
+                )
+            ).order_by(Problem.problem_id)
         ).all()
 
     # Pre-fetch skills for all problems (one query)
@@ -262,28 +260,6 @@ def problem_detail(
     db: Session = Depends(get_db),
 ) -> ProblemDetail:
     problem = get_active_problem(db, user, problem_id)
-
-    # Students can only open problems that have been recommended OR they've
-    # already attempted — same gate as the list endpoint, applied per-problem
-    # so the route can't be bypassed by typing /problems/<id> directly.
-    if user.role != "admin":
-        touched = db.scalar(
-            select(ProblemStatus.problem_id).where(
-                ProblemStatus.user_id == user.user_id,
-                ProblemStatus.problem_id == problem_id,
-            )
-        )
-        recommended = db.scalar(
-            select(Recommendation.problem_id).where(
-                Recommendation.user_id == user.user_id,
-                Recommendation.problem_id == problem_id,
-            )
-        )
-        if touched is None and recommended is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Problem not found",
-            )
 
     visible_cases = db.scalars(
         select(TestCase)
@@ -486,12 +462,12 @@ def run_plain(
     # Execute every case through the sandbox. The sandbox is what the LLM path
     # already uses for ground-truth pass/fail, so plain run and AI run agree
     # on correctness -- the difference is just whether LLM commentary runs.
-    from ..sandbox import get_problem_config, run_all_cases
+    from ..sandbox import execution_status, get_problem_config, run_all_cases
 
     if get_problem_config(problem.slug) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This problem has no sandbox config yet -- use 'Run with AI' instead.",
+            detail="This problem has no Python execution configuration.",
         )
 
     cases_payload = [
@@ -508,15 +484,10 @@ def run_plain(
     by_index = {r.case_index: r for r in sandbox_results}
 
     cases_out: list[TestCaseResultOut] = []
-    any_runtime_error = False
     for i, tc in enumerate(visible_cases, start=1):
         sb = by_index.get(i)
         if sb is None:
             continue
-        if sb.error and (
-            "Error" in sb.error or "Exception" in sb.error or "Timed out" in sb.error
-        ):
-            any_runtime_error = True
         predicted = sb.actual_output or (sb.error or "(no output)")
         cases_out.append(
             TestCaseResultOut(
@@ -539,19 +510,12 @@ def run_plain(
     passed = sum(1 for c in cases_out if c.passed)
     total = len(cases_out)
     all_passed = passed == total and total > 0
-    if all_passed:
-        status_str = "accepted"
-    elif any_runtime_error:
-        status_str = "runtime_error"
-    else:
-        status_str = "wrong_answer"
-
     return RunResult(
         cases=cases_out,
         passed_count=passed,
         total_count=total,
         all_passed=all_passed,
-        status=status_str,
+        status=execution_status(sandbox_results),
         source="sandbox",
     )
 
@@ -571,6 +535,13 @@ def run_with_ai(
     """
     problem = get_active_problem(db, user, problem_id)
     _block_if_solved(db, user, problem_id)
+    from ..sandbox import get_problem_config
+
+    if get_problem_config(problem.slug) is None:
+        raise HTTPException(
+            status_code=400,
+            detail="This problem has no Python execution configuration.",
+        )
 
     visible_cases = db.scalars(
         select(TestCase)
@@ -608,7 +579,7 @@ def run_with_ai(
     )
     result = submission_evaluator.run_submission(eval_input)
 
-    all_passed = result.passed_count == result.total_count
+    all_passed = result.status == "accepted"
     if not all_passed:
         # Persist failed runs only — their severity points accumulate against
         # the next Submit. Passing runs are not stored (no penalty contribution
@@ -653,11 +624,16 @@ def run_with_ai(
         source=result.source,
         score=result.score,
         score_correctness=result.score_correctness,
-        score_edge_cases=result.score_edge_cases,
-        score_code_quality=result.score_code_quality,
-        score_time_complexity=result.score_time_complexity,
+        score_edge_cases=result.score_edge_cases if result.source == "llm" else None,
+        score_code_quality=(
+            result.score_code_quality if result.source == "llm" else None
+        ),
+        score_time_complexity=(
+            result.score_time_complexity if result.source == "llm" else None
+        ),
         inferred_big_o=result.inferred_big_o,
         summary_md=result.summary_md,
+        ai_message=result.ai_message,
         bullets=[FeedbackBullet(kind=b.kind, text=b.text) for b in result.bullets],
         runtime_ms=result.runtime_ms,
         memory_kb=result.memory_kb,

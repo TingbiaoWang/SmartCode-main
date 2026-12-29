@@ -511,6 +511,13 @@ def create_submission(
     db: Session = Depends(get_db),
 ) -> SubmissionDetail:
     problem = get_active_problem(db, user, payload.problem_id)
+    from ..sandbox import get_problem_config
+
+    if get_problem_config(problem.slug) is None:
+        raise HTTPException(
+            status_code=400,
+            detail="This problem has no Python execution configuration.",
+        )
 
     # Once a student has solved a problem, the only thing they can do with it is
     # review the existing submission. No re-attempts; no new hints; no new runs.

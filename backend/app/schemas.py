@@ -311,6 +311,7 @@ class RunResult(BaseModel):
     score_time_complexity: Optional[int] = None
     inferred_big_o: Optional[str] = None
     summary_md: Optional[str] = None
+    ai_message: Optional[str] = None
     bullets: list[FeedbackBullet] = Field(default_factory=list)
     runtime_ms: Optional[int] = None
     memory_kb: Optional[int] = None

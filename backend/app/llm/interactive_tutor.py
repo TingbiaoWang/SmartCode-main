@@ -69,6 +69,7 @@ PER-TURN RULES (very important):
   * Wrong: do NOT correct them harshly. Give a small hint ("Think about what would happen if the array is empty -- what does your idea do then?") and re-ask. Keep step_index the same.
   * "I don't know" / silence: give ONE concrete nudge (a tiny example, a leading question) and ask again. Keep step_index the same.
 - Always end with a single question (unless is_complete=true).
+- Respond in the language used by the student whenever possible.
 - Use Markdown sparingly: bold for KEY concepts, fenced ```python``` for tiny code snippets (max 5 lines).
 - Tone: warm, like a TA who's done this 50 times. No emojis. No "great question!" sycophancy.
 
@@ -88,8 +89,8 @@ def teach(payload: TutorInput) -> TutorTurn:
         log.info("LLM unavailable, returning offline notice")
         return TutorTurn(
             tutor_response=(
-                "The AI tutor is offline right now (the language model is unreachable). "
-                "Try again in a minute, or use the cheatsheet drawer on the left for syntax help."
+                "Gemini is not configured. Set GOOGLE_API_KEY to enable the AI tutor. "
+                "You can use the cheatsheet drawer on the left for syntax help."
             ),
             step_index=_last_step_index(payload.history),
             total_steps=_TOTAL_STEPS,
@@ -102,12 +103,13 @@ def teach(payload: TutorInput) -> TutorTurn:
         raw = llm_client.call_json(
             system=_SYSTEM_PROMPT, user=user_text, max_tokens=900
         )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Tutor turn LLM call failed: %s", exc)
+    except Exception as exc:
+        log.warning("Tutor turn LLM call failed (%s)", type(exc).__name__)
         return TutorTurn(
             tutor_response=(
-                "The AI tutor hit a snag while thinking. Try sending your message again -- "
-                "if it keeps failing, the language model may be rate-limited."
+                str(exc)
+                if isinstance(exc, llm_client.LLMError)
+                else "The tutor could not complete this turn. Try again."
             ),
             step_index=_last_step_index(payload.history),
             total_steps=_TOTAL_STEPS,

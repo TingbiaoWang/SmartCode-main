@@ -7,7 +7,7 @@
 
 **Live deployment:** <https://smartcodelau.com/> &nbsp;·&nbsp; mirror: <https://lau-ai-tutor.duckdns.org/>
 
-SmartCode is a web-based programming-practice platform that combines a real Python execution sandbox with the Google Gemini language model to deliver personalized, conversational tutoring. Students take a five-question diagnostic, receive a per-skill profile across five competencies, and are guided through a 55-problem curriculum where every submission is graded both deterministically (by a subprocess sandbox) and qualitatively (by an LLM that explains *why* a solution failed and suggests how to fix it).
+SmartCode is a web-based programming-practice platform that combines a real Python execution sandbox with the Google Gemini language model to deliver personalized, conversational tutoring. Students take a five-question diagnostic, receive a per-skill profile across five competencies, and are guided through a 70-problem curriculum where every submission is graded both deterministically (by a subprocess sandbox) and qualitatively (by an LLM that explains *why* a solution failed and suggests how to fix it).
 
 The project is the **final submission** for LAU **COE 416 — Software Engineering**, Spring 2026 (Group 11, Section 12).
 
@@ -47,7 +47,7 @@ The project is the **final submission** for LAU **COE 416 — Software Engineeri
 | **Interactive AI tutor** | Six-step conversational walkthrough that explains the problem, asks comprehension questions after each step, and advances only when the student demonstrates understanding |
 | **Per-problem cheatsheet drawer** | Slide-in left panel with a w3schools-style Python syntax reference tailored to each specific problem (Gemini-generated, cached on `problems.cheatsheet_md`) |
 | **3-pick recommender** | Returns 3 next-problem suggestions ordered best → good-fallback (LLM + heuristic fallback); 14-day spaced-repetition cooldown on solved problems |
-| **Catalogue** | **55 LeetCode-style problems** across easy / medium / hard, each with 5–7 test cases (sample / public / hidden) and full sandbox configuration |
+| **Catalogue** | **70 fixed Python problems** across easy / medium / hard, each with 5–7 test cases (sample / public / hidden) and full sandbox configuration |
 | **Skill updates** | Difficulty-weighted, efficiency-scaled, capped per submission, floored at zero — bad attempts never reduce skill scores |
 | **Hint + failed-attempt penalty** | Severity-weighted point deduction with kind weights (`run = 0.5x`, `submit = 1.0x`); final score clamped to `[50, 100]` so a correct submission never drops below 50 |
 | **Admin** | Manage users, problems, skills, test cases (with sample/public/hidden visibility), and audit logs |
@@ -158,7 +158,7 @@ SmartCode/
 │   │   │   ├── recommender.py       3-pick LLM + heuristic fallback
 │   │   │   └── interactive_tutor.py 6-step chat tutor
 │   │   └── sandbox/
-│   │       └── python_runner.py     PROBLEM_CONFIGS for all 55 slugs
+│   │       └── python_runner.py     PROBLEM_CONFIGS for fixed problems
 │   ├── scripts/
 │   │   └── generate_cheatsheets.py  one-shot Gemini generator for cheatsheets
 │   ├── requirements.txt
@@ -227,6 +227,8 @@ cp .env.example .env
 #   JWT_SECRET=<random 48 bytes base64>
 #   GOOGLE_API_KEY=<your-gemini-key>     (optional)
 
+# Add the 15 course exercises to the initialized database. Safe to repeat.
+python -m scripts.seed_course_exercises
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
 ```
 

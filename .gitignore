@@ -1,25 +1,63 @@
-# Operating systems
+# dependencies
+node_modules
+.pnp
+.pnp.js
+
+# build output
+dist
+dist-ssr
+*.local
+
+# env
+.env
+.env.local
+.env.*.local
+
+# backend
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.env
+
+# editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea
 .DS_Store
 Thumbs.db
 
-# Editors and IDEs
-.idea/
-.vscode/
-*.swp
-
-# Environment and secrets
-.env
-.env.*
-!.env.example
-
-# Logs and caches
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 *.log
-.cache/
 
-# Dependencies
-node_modules/
-vendor/
+# TLS certificates and private keys — should never be committed
+*.pem
+*.key
 
-# Build output
-dist/
-build/
+# database dump (contains real beta-tester emails + bcrypt hashes;
+# the schema + seed files are the public source of truth and produce the
+# same content deterministically)
+database/dump.sql
+
+# Internal / planning files — not part of the public project
+.claude/
+CODEBASE_EXPLAINED.md
+PUBLISHING_PLAN.md
+
+# Word lock files
+~$*.docx
+~$*.doc
+
+# Old report sources (the canonical report is now SmartCode_Final_Report.pdf;
+# the markdown source, Word renderings, and mermaid diagram sources are no
+# longer the authoritative version and should not be re-added)
+REPORT.md
+REPORT*.docx
+docs/*.mmd
+
+# Local backups and test caches
+*.bak_ai_review_*
+.pytest_cache/

@@ -317,7 +317,7 @@ function ProblemEditor({ id, draftKey }) {
           <ArrowLeft className="w-4 h-4 mr-1" />
           Problem List
         </Link>
-        <div className="flex items-center gap-2">
+        <div translate="no" className="notranslate flex items-center gap-2">
           {reviewData ? (
             <>
               <span className="flex items-center text-sm font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded">
@@ -1067,7 +1067,7 @@ function ConsolePanel({ cases, hasHiddenTests, activeCase, setActiveCase, consol
   const totalCount = runResult?.total_count ?? 0;
 
   return (
-    <div className="flex flex-col h-full bg-white border-t border-gray-200">
+    <div translate="no" className="notranslate flex flex-col h-full bg-white border-t border-gray-200">
       <div className="flex items-center justify-between border-b bg-gray-50 px-2">
         <div className="flex">
           <ConsoleTab

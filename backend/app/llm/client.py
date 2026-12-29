@@ -69,7 +69,7 @@ def call_json(
         response_mime_type="application/json",
         max_output_tokens=max_tokens or settings.llm_max_tokens,
         temperature=0.4,
-       thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
+        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
     )
 
     try:

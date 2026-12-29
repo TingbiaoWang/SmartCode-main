@@ -16,19 +16,18 @@ Design:
   - Timeout is 3 s per case; an empty/invalid response is treated as a
     failure on that case with `error` populated.
 
-This is NOT a security sandbox — student code can still read files or open
-sockets. For a school project that's fine; if we ever expose this externally
-we'd run it in a Docker container with seccomp filters.
+Docker mode isolates student code from the backend host. Local mode is for development.
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from typing import Literal
 
 from pydantic import BaseModel
+
+from .execution import ExecutionUnavailable, execute_harness, validate_student_code
 
 # --------------------------- Problem configuration -------------------------
 
@@ -36,6 +35,7 @@ from pydantic import BaseModel
 class ProblemConfig(BaseModel):
     method: str  # method name on Solution
     params: list[str]  # variable names in input_blob, in call order
+    entrypoint: Literal["method", "function"] = "method"
     input_adapter: Literal["default", "linked_list"] = "default"
     output_adapter: Literal[
         "default", "linked_list", "sorted_list_of_lists", "float_5dp"
@@ -148,6 +148,12 @@ PROBLEM_CONFIGS: dict[str, ProblemConfig] = {
 }
 
 
+def get_problem_config(slug: str) -> ProblemConfig | None:
+    if slug.startswith("generated-"):
+        return ProblemConfig(method="solve", params=["data"])
+    return PROBLEM_CONFIGS.get(slug)
+
+
 # --------------------------- Result model ---------------------------------
 
 
@@ -174,6 +180,15 @@ import sys
 import time
 import tracemalloc
 import traceback
+from contextlib import redirect_stdout, redirect_stderr
+
+
+class DiscardOutput:
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
 
 # ---- ListNode for linked-list problems ----
 class ListNode:
@@ -206,7 +221,7 @@ def linked_to_list(head):
 
 def to_lc_str(v):
     # JSON's serialization matches LC's compact format almost exactly
-    return json.dumps(v, separators=(',', ':'))
+    return json.dumps(v, separators=(',', ':'), sort_keys=True)
 
 def adapt_output(value, kind):
     if kind == "linked_list":
@@ -268,7 +283,8 @@ try:
     # in type hints or stringified annotations).
     user_ns = {"ListNode": ListNode}
     try:
-        exec(compile(user_code, "<user_code>", "exec"), user_ns)
+        with redirect_stdout(DiscardOutput()), redirect_stderr(DiscardOutput()):
+            exec(compile(user_code, "<user_code>", "exec"), user_ns)
     except Exception as exc:
         print(json.dumps({
             "actual_output": "",
@@ -276,20 +292,16 @@ try:
         }))
         sys.exit(0)
 
-    Solution = user_ns.get("Solution")
-    if Solution is None:
+    if payload.get("entrypoint") == "function":
+        method = user_ns.get(method_name)
+    else:
+        Solution = user_ns.get("Solution")
+        with redirect_stdout(DiscardOutput()), redirect_stderr(DiscardOutput()):
+            method = getattr(Solution(), method_name, None) if Solution else None
+    if not callable(method):
         print(json.dumps({
             "actual_output": "",
-            "error": "No `class Solution` found in submission",
-        }))
-        sys.exit(0)
-
-    instance = Solution()
-    method = getattr(instance, method_name, None)
-    if method is None:
-        print(json.dumps({
-            "actual_output": "",
-            "error": "Solution has no method '" + method_name + "'",
+            "error": "Missing required function or method '" + method_name + "'",
         }))
         sys.exit(0)
 
@@ -300,7 +312,8 @@ try:
     tracemalloc.start()
     t0 = time.perf_counter()
     try:
-        result = method(*args)
+        with redirect_stdout(DiscardOutput()), redirect_stderr(DiscardOutput()):
+            result = method(*args)
     except Exception as exc:
         tracemalloc.stop()
         # Capture last frame in user_code only
@@ -354,8 +367,12 @@ def _normalize_expected(expected_blob: str, output_adapter: str) -> str:
     """Apply the same canonicalization to expected_blob that adapt_output
     applies to actual values, so a string-equality compare works."""
     if output_adapter in ("default", "linked_list"):
-        # Already in compact form, but tolerate extra whitespace
-        return expected_blob.replace(" ", "").strip()
+        try:
+            return json.dumps(
+                json.loads(expected_blob), separators=(",", ":"), sort_keys=True
+            )
+        except json.JSONDecodeError:
+            return expected_blob.strip()
     if output_adapter == "float_5dp":
         try:
             return "%.5f" % float(expected_blob.strip())
@@ -387,9 +404,10 @@ def run_case(
     expected_blob: str,
     case_index: int,
     timeout: float = 3.0,
+    config: ProblemConfig | None = None,
 ) -> CaseExecutionResult:
     """Run a single test case in a subprocess and decide pass/fail."""
-    cfg = PROBLEM_CONFIGS.get(slug)
+    cfg = config or get_problem_config(slug)
     if cfg is None:
         return CaseExecutionResult(
             case_index=case_index,
@@ -403,6 +421,7 @@ def run_case(
         "user_code": user_code,
         "method": cfg.method,
         "params": cfg.params,
+        "entrypoint": cfg.entrypoint,
         "input_blob": input_blob,
         "input_adapter": cfg.input_adapter,
         "output_adapter": cfg.output_adapter,
@@ -411,13 +430,18 @@ def run_case(
     expected_normalized = _normalize_expected(expected_blob, cfg.output_adapter)
 
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _HARNESS],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+        validate_student_code(user_code)
+        proc = execute_harness(_HARNESS, json.dumps(payload), timeout)
+    except (SyntaxError, ValueError) as exc:
+        return CaseExecutionResult(
+            case_index=case_index,
+            passed=False,
+            actual_output="",
+            expected_output=expected_normalized,
+            error=f"Code validation error: {exc}",
         )
+    except OSError as exc:
+        raise ExecutionUnavailable("Could not start the Python runner.") from exc
     except subprocess.TimeoutExpired:
         return CaseExecutionResult(
             case_index=case_index,
@@ -480,6 +504,7 @@ def run_all_cases(
     user_code: str,
     cases: list[dict],
     timeout_per_case: float = 3.0,
+    config: ProblemConfig | None = None,
 ) -> list[CaseExecutionResult]:
     """
     Run a batch of cases. Each `case` dict has at least
@@ -497,6 +522,7 @@ def run_all_cases(
                 expected_blob=c["expected_blob"],
                 case_index=c["case_index"],
                 timeout=timeout_per_case,
+                config=config,
             )
         )
     return out
@@ -506,6 +532,7 @@ __all__ = [
     "CaseExecutionResult",
     "ProblemConfig",
     "PROBLEM_CONFIGS",
+    "get_problem_config",
     "run_case",
     "run_all_cases",
 ]

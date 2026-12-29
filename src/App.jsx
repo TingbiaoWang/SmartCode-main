@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -8,8 +9,8 @@ import RegisterScreen from './screens/auth/RegisterScreen';
 
 import DiagnosticScreen from './screens/student/DiagnosticScreen';
 import DashboardScreen from './screens/student/DashboardScreen';
+import CourseScreen from './screens/student/CourseScreen';
 import ProblemListScreen from './screens/student/ProblemListScreen';
-import EditorScreen from './screens/student/EditorScreen';
 import FeedbackScreen from './screens/student/FeedbackScreen';
 
 import AdminDashboardScreen from './screens/admin/AdminDashboardScreen';
@@ -17,6 +18,8 @@ import AdminProblemsScreen from './screens/admin/AdminProblemsScreen';
 import AdminSkillsScreen from './screens/admin/AdminSkillsScreen';
 import AdminAssessmentsScreen from './screens/admin/AdminAssessmentsScreen';
 import AdminUsersScreen from './screens/admin/AdminUsersScreen';
+
+const EditorScreen = lazy(() => import('./screens/student/EditorScreen'));
 
 function RootRedirect() {
   const { user, loading, hasCompletedDiagnostic } = useAuth();
@@ -70,8 +73,9 @@ export default function App() {
           >
             <Route path="/diagnostic" element={<DiagnosticScreen />} />
             <Route path="/dashboard" element={<DashboardScreen />} />
+            <Route path="/course" element={<CourseScreen />} />
             <Route path="/problems" element={<ProblemListScreen />} />
-            <Route path="/problems/:id" element={<EditorScreen />} />
+            <Route path="/problems/:id" element={<Suspense fallback={<FullScreenSpinner />}><EditorScreen /></Suspense>} />
             <Route path="/feedback/:submissionId" element={<FeedbackScreen />} />
           </Route>
 

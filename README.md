@@ -36,9 +36,11 @@ The project is the **final submission** for LAU **COE 416 — Software Engineeri
 
 | Area | Capability |
 | --- | --- |
-| **Diagnostic** | 5 open-ended Python coding questions, LLM-graded with plain-English partial credit; produces a per-skill 0–100 profile across Algorithms, Data Structures, Edge Cases, Code Quality, Time Complexity |
-| **Editor** | LeetCode-style three-pane Monaco editor (problem · code · test cases) with three action buttons: **Run** (sandbox-only, free), **Run with AI** (sandbox + LLM commentary), **Submit** (final evaluation against hidden tests) |
-| **Sandbox** | Per-case Python subprocess, 3 s timeout, deterministic pass/fail authority. Supports per-problem input/output adapters (linked-list construction, sorted-list-of-lists canonicalization, float-5dp formatting) |
+| **Course** | Nine Python topics with examples and a separate Gemini tutor for open questions and follow-ups |
+| **Diagnostic** | Five server-owned coding questions graded with private Python tests. Gemini adds explanations and can award partial credit for conceptual answers |
+| **Generated practice** | New exercises with sample and hidden tests, selected by topic and difficulty or adapted to the student's skill profile |
+| **Editor** | Monaco Python editor with per-account, per-problem browser drafts. Run visible tests, request AI commentary or submit for full evaluation |
+| **Sandbox** | Deterministic pass/fail with per-case timeouts. Local subprocess mode supports development and Docker mode isolates submissions from the host |
 | **AI grading** | LLM overlays the sandbox verdict with severity per case (`minor` / `moderate` / `severe`), per-axis scores (correctness / edge cases / code quality / time complexity), inferred Big-O, and actionable bullets |
 | **AST cheater backstop** | Detects `return <literal>` and parameter-ignoring solutions deterministically; rejects them even when they happen to match a sample case |
 | **Dynamic hints** | Three escalation levels; the LLM reads the student's in-progress code and produces a hint specific to *where this student is stuck*. Escalating cost: 3 → 5 → 8 → 8 → 8 points (cap 25). |

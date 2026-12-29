@@ -91,7 +91,7 @@ def teach(payload: TutorInput) -> TutorTurn:
                 "The AI tutor is offline right now (the language model is unreachable). "
                 "Try again in a minute, or use the cheatsheet drawer on the left for syntax help."
             ),
-            step_index=1,
+            step_index=_last_step_index(payload.history),
             total_steps=_TOTAL_STEPS,
             is_complete=False,
             source="heuristic",
@@ -130,9 +130,24 @@ def teach(payload: TutorInput) -> TutorTurn:
         step_index = int(raw.get("step_index", _last_step_index(payload.history)))
     except (TypeError, ValueError):
         step_index = _last_step_index(payload.history)
-    step_index = max(1, min(step_index, _TOTAL_STEPS))
-
-    is_complete = bool(raw.get("is_complete", False))
+    previous_step = _last_step_index(payload.history)
+    has_answer = bool(payload.history and (payload.student_message or "").strip())
+    max_step = min(_TOTAL_STEPS, previous_step + int(has_answer))
+    is_complete = raw.get("is_complete") is True
+    if (
+        not previous_step <= step_index <= max_step
+        or is_complete
+        and not (
+            has_answer and previous_step == _TOTAL_STEPS and step_index == _TOTAL_STEPS
+        )
+    ):
+        return TutorTurn(
+            tutor_response="Let's stay on the current step. Please try the tutor question again.",
+            step_index=previous_step,
+            total_steps=_TOTAL_STEPS,
+            is_complete=False,
+            source="heuristic",
+        )
 
     return TutorTurn(
         tutor_response=response_text,
@@ -146,7 +161,7 @@ def teach(payload: TutorInput) -> TutorTurn:
 def _last_step_index(history: list[TutorMessage]) -> int:
     for m in reversed(history):
         if m.role == "tutor" and m.step_index is not None:
-            return m.step_index
+            return max(1, min(m.step_index, _TOTAL_STEPS))
     return 1
 
 

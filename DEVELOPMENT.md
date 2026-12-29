@@ -139,6 +139,10 @@ All variables are read from `backend/.env` via Pydantic Settings. See `backend/a
 | `GOOGLE_API_KEY` | No | _(blank)_ | Google Gemini API key; leave blank to disable LLM |
 | `LLM_MODEL` | No | `gemini-2.5-flash` | Gemini model name |
 | `LLM_MAX_TOKENS` | No | `4096` | Maximum tokens per LLM response |
+| `SANDBOX_MODE` | No | `local` | Use `docker` for deployments that execute student submissions outside a trusted local environment |
+| `SANDBOX_IMAGE` | No | `python:3.12-slim` | Python runner image for Docker mode |
+
+For Docker execution, make the Docker CLI and a Linux container engine available to the backend and pull the configured image before starting the API (`docker pull python:3.12-slim`). Each submission case runs in a fresh container without network access or host mounts. The local runner is intended for trusted development on a loopback address.
 
 ---
 

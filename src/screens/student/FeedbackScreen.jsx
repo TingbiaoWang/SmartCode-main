@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CheckCircle, XCircle, AlertCircle, ChevronRight, RotateCcw } from 'lucide-react';
 import { submissionsApi } from '../../api/submissions';
-import { CaseResultsList } from './EditorScreen';
+import CaseResultsList from '../../components/CaseResultsList';
 
 const colorFor = (value) =>
   value >= 80 ? 'bg-green-600' : value >= 60 ? 'bg-yellow-500' : 'bg-red-500';

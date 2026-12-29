@@ -2,6 +2,7 @@ import { api, streamSSE } from './client';
 
 export const problemsApi = {
   list:         ()                          => api.get('/api/problems'),
+  generate:     (options)                   => api.post('/api/problems/generate', options),
   detail:       (problemId)                 => api.get(`/api/problems/${problemId}`),
   hintPreview:  (problemId)                 => api.get(`/api/problems/${problemId}/hint/preview`),
   hint:         (problemId, { code = '', language = 'python', level = 1 } = {}) =>

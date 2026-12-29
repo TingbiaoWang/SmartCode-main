@@ -18,15 +18,16 @@ export default function Nav() {
 
   return (
     <nav className="bg-white shadow-sm border-b sticky top-0 z-10">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
+      <div className="max-w-7xl mx-auto px-4 py-4 flex flex-wrap gap-y-2 items-center justify-between">
         <Link to={user ? (isAdmin ? '/admin' : '/dashboard') : '/login'} className="flex items-center space-x-2">
           <Code className="w-8 h-8 text-indigo-600" />
           <span className="text-xl font-bold text-gray-800">SmartCode</span>
         </Link>
 
         {showStudentTabs && (
-          <div className="hidden md:flex items-center space-x-1">
+          <div className="order-last md:order-none w-full md:w-auto flex items-center space-x-1">
             <NavTab to="/dashboard" label="Dashboard" />
+            <NavTab to="/course" label="Course" />
             <NavTab to="/problems" label="Problems" />
           </div>
         )}

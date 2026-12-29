@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
@@ -10,7 +10,6 @@ import {
   Sparkles,
   ChevronRight,
 } from 'lucide-react';
-import { diagnosticQuestions } from '../../data/mock';
 import { diagnosticApi } from '../../api/diagnostic';
 import { useAuth } from '../../context/AuthContext';
 
@@ -18,7 +17,7 @@ import { useAuth } from '../../context/AuthContext';
 const PHASE = { INTRO: 'intro', ANSWERING: 'answering', REVIEW: 'review' };
 
 export default function DiagnosticScreen() {
-  const { setUser } = useAuth();
+  const { user, setUser } = useAuth();
   const navigate = useNavigate();
 
   const [phase, setPhase] = useState(PHASE.INTRO);
@@ -27,24 +26,30 @@ export default function DiagnosticScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
-
-  // Coding-only diagnostic. Each question targets a different skill; the spec
-  // is deliberately terse so a careless student misses the edge case that's
-  // hidden in the grader's test inputs.
-  const codings = useMemo(() => diagnosticQuestions, []);
+  const [questions, setQuestions] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   const handleCode = (id, code) => setAnswers((p) => ({ ...p, [id]: code }));
 
-  // Pre-fill answers with each question's placeholder so the editor isn't empty.
   useEffect(() => {
-    setAnswers((prev) => {
-      const next = { ...prev };
-      for (const q of codings) {
-        if (next[q.id] == null) next[q.id] = q.placeholder || '';
+    let cancelled = false;
+    const completed = Boolean(user?.diagnostic_completed_at);
+    const request = completed ? diagnosticApi.last() : diagnosticApi.questions();
+    request.then((data) => {
+      if (cancelled) return;
+      if (completed) {
+        setResult((current) => current || data);
+        setPhase(PHASE.REVIEW);
+      } else {
+        setQuestions(data);
       }
-      return next;
+    }).catch((err) => {
+      if (!cancelled) setError(err.status === 404 ? 'No diagnostic results are saved for your account.' : err.message);
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
     });
-  }, [codings]);
+    return () => { cancelled = true; };
+  }, [user?.diagnostic_completed_at]);
 
   const handleStart = () => {
     setPhase(PHASE.ANSWERING);
@@ -56,18 +61,13 @@ export default function DiagnosticScreen() {
     setSubmitting(true);
     try {
       const totalSec = Math.max(1, Math.round((Date.now() - (startTime || Date.now())) / 1000));
-      const perItem = Math.max(1, Math.round(totalSec / codings.length));
+      const perItem = Math.max(1, Math.round(totalSec / questions.length));
 
-      const items = codings.map((q, idx) => ({
+      const items = questions.map((q, idx) => ({
         order_index: idx + 1,
-        skill_name: q.skill,
-        tested_skills: q.testedSkills || [q.skill],
-        type: 'coding',
-        question: q.question,
-        user_answer: (answers[q.id] || '').trim(),
-        correct_answer: null,
+        question_id: q.id,
+        user_answer: answers[q.id] === q.starter ? '' : (answers[q.id] ?? ''),
         time_spent_seconds: perItem,
-        hints_used: 0,
       }));
 
       const data = await diagnosticApi.submit(items);
@@ -81,6 +81,9 @@ export default function DiagnosticScreen() {
       setSubmitting(false);
     }
   };
+
+  if (loading) return <p className="max-w-4xl mx-auto p-8 text-gray-600">Loading diagnostic…</p>;
+  if (phase === PHASE.INTRO && error) return <p className="max-w-4xl mx-auto p-8 text-red-700" role="alert">{error}</p>;
 
   // ---------------------------------- INTRO ---------------------------------
   if (phase === PHASE.INTRO) {
@@ -101,9 +104,9 @@ export default function DiagnosticScreen() {
           <div className="bg-indigo-50 border-l-4 border-indigo-600 p-4 mb-6 rounded-r">
             <h3 className="font-semibold text-indigo-900 mb-2">What to expect:</h3>
             <ul className="text-indigo-800 space-y-1 text-sm">
-              <li>- {codings.length} short coding problems, one per core skill</li>
-              <li>- Each problem looks simple, but watch out — the AI grader checks edge cases the spec doesn't mention</li>
-              <li>- An AI-written breakdown of where you got things right and wrong</li>
+              <li>- {questions.length} short coding problems, one per core skill</li>
+              <li>- Grading uses Python tests, including edge cases</li>
+              <li>- Feedback about where your answers can improve</li>
               <li>- A recommended first problem tailored to your weakest skills</li>
               <li>- Estimated time: 20-30 minutes</li>
             </ul>
@@ -132,23 +135,22 @@ export default function DiagnosticScreen() {
     <div className="max-w-4xl mx-auto p-8">
       <h1 className="text-3xl font-bold text-gray-800 mb-2">Diagnostic Test</h1>
       <p className="text-sm text-gray-500 mb-8">
-        Complete each function. The AI grader runs your code against several inputs, including
-        edge cases the prompt doesn't enumerate — so think about empty / tiny / duplicate inputs.
+        Complete each function. Your code is tested against several inputs, including edge cases.
       </p>
 
-      {codings.map((q, idx) => (
+      {questions.map((q, idx) => (
         <div key={q.id} className="bg-white rounded-xl shadow-md p-6 mb-6">
           <div className="flex items-start justify-between mb-4 gap-3">
             <div>
               <h3 className="text-lg font-bold text-gray-800 mb-2">
                 {idx + 1}. {q.question}
               </h3>
-              {q.expected && (
-                <p className="text-sm text-gray-600 font-mono">{q.expected}</p>
+              {q.example && (
+                <p className="text-sm text-gray-600 font-mono">{q.example}</p>
               )}
             </div>
             <div className="flex gap-2 flex-wrap justify-end max-w-xs">
-              {(q.testedSkills || [q.skill]).map((s) => (
+              {q.tested_skills.map((s) => (
                 <span
                   key={s}
                   className={`px-3 py-1 rounded-full text-xs font-medium ${
@@ -163,7 +165,8 @@ export default function DiagnosticScreen() {
           </div>
 
           <textarea
-            value={answers[q.id] ?? q.placeholder ?? ''}
+            value={answers[q.id] ?? q.starter}
+            aria-label={`Answer to question ${idx + 1}`}
             onChange={(e) => handleCode(q.id, e.target.value)}
             spellCheck={false}
             className="w-full h-48 p-4 bg-gray-900 text-green-400 font-mono text-sm rounded-lg border border-gray-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
@@ -184,7 +187,7 @@ export default function DiagnosticScreen() {
         className="w-full bg-indigo-600 text-white py-4 rounded-lg font-semibold text-lg hover:bg-indigo-700 transition flex items-center justify-center space-x-2 disabled:opacity-60"
       >
         <Send className="w-6 h-6" />
-        <span>{submitting ? 'AI is grading your answers...' : 'Complete Diagnostic'}</span>
+        <span>{submitting ? 'Grading your answers…' : 'Complete Diagnostic'}</span>
       </button>
     </div>
   );
@@ -205,14 +208,14 @@ function DiagnosticReview({ result, onContinue }) {
         <div className="inline-flex items-center justify-center w-20 h-20 bg-indigo-100 rounded-full mb-4">
           <Sparkles className="w-10 h-10 text-indigo-600" />
         </div>
-        <h1 className="text-3xl font-bold text-gray-800 mb-2">Your AI-graded results</h1>
+        <h1 className="text-3xl font-bold text-gray-800 mb-2">Your diagnostic results</h1>
         <p className="text-gray-600">
           {correctCount} of {total} correct &middot; Overall score:{' '}
           <span className="font-bold text-indigo-600">{result.overall_score}/100</span>
         </p>
         {result.grader_source === 'heuristic' && (
           <p className="text-xs text-gray-500 mt-3">
-            AI grading was unavailable; these results came from a rule-based scorer. The corrections will be more detailed once the LLM is reachable.
+            These results use automated Python tests. AI-written feedback is unavailable.
           </p>
         )}
       </div>

@@ -1,14 +1,16 @@
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings
+from .sandbox.execution import ExecutionUnavailable
 from .routers import (
     admin,
     auth,
+    course,
     diagnostic,
     problems,
     recommendations,
@@ -31,6 +33,11 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(ExecutionUnavailable)
+def execution_unavailable(request: Request, exc: ExecutionUnavailable) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 @app.get("/api/health", tags=["meta"])
 def health() -> dict:
     return {"status": "ok"}
@@ -46,6 +53,7 @@ app.include_router(problems.router, prefix="/api")
 app.include_router(submissions.router, prefix="/api")
 app.include_router(recommendations.router, prefix="/api")
 app.include_router(diagnostic.router, prefix="/api")
+app.include_router(course.router, prefix="/api")
 
 # Admin
 app.include_router(admin.router, prefix="/api")

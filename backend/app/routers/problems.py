@@ -1,4 +1,6 @@
 import json as _json
+from random import Random
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -7,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user, require_diagnostic_complete
+from ..exercises import GENERATED_PREFIX, TOPIC_SKILLS, generate_exercise
 from ..llm import (
     hint_generator,
     interactive_tutor,
@@ -27,9 +30,11 @@ from ..models import (
     Submission,
     TestCase,
     User,
+    UserSkill,
 )
 from ..schemas import (
     AiSolutionOut,
+    ExerciseGenerateRequest,
     FeedbackBullet,
     HintOut,
     HintRecord,
@@ -49,6 +54,99 @@ from ..schemas import (
 )
 
 router = APIRouter(prefix="/problems", tags=["problems"])
+
+
+def get_active_problem(db: Session, user: User, problem_id: int) -> Problem:
+    problem = db.get(Problem, problem_id)
+    if problem is None or not problem.is_active:
+        raise HTTPException(status_code=404, detail="Problem not found")
+    if problem.slug.startswith(GENERATED_PREFIX) and user.role != "admin":
+        assigned = db.scalar(
+            select(Recommendation.recommendation_id)
+            .where(
+                Recommendation.problem_id == problem_id,
+                Recommendation.user_id == user.user_id,
+            )
+            .limit(1)
+        )
+        if assigned is None:
+            raise HTTPException(status_code=404, detail="Problem not found")
+    return problem
+
+
+@router.post("/generate", response_model=ProblemSummary, status_code=201)
+def generate_practice(
+    payload: ExerciseGenerateRequest,
+    user: User = Depends(require_diagnostic_complete),
+    db: Session = Depends(get_db),
+) -> ProblemSummary:
+    skill_rows = db.execute(
+        select(Skill, UserSkill.score).outerjoin(
+            UserSkill,
+            (UserSkill.skill_id == Skill.skill_id)
+            & (UserSkill.user_id == user.user_id),
+        )
+    ).all()
+    scores = {skill.name: score for skill, score in skill_rows}
+    topic = payload.topic
+    if topic == "auto":
+        topic = min(
+            TOPIC_SKILLS,
+            key=lambda name: sum(scores.get(s) or 0 for s in TOPIC_SKILLS[name])
+            / len(TOPIC_SKILLS[name]),
+        )
+    target_skills = TOPIC_SKILLS[topic]
+    difficulty = payload.difficulty
+    if difficulty == "auto":
+        level = sum(scores.get(skill) or 0 for skill in target_skills) / len(
+            target_skills
+        )
+        difficulty = "easy" if level < 55 else "medium" if level < 80 else "hard"
+
+    exercise = generate_exercise(topic, difficulty, Random())
+    problem = Problem(
+        slug=f"{GENERATED_PREFIX}{uuid4().hex}",
+        title=exercise.title,
+        difficulty=difficulty,
+        source="generated",
+        statement_md=exercise.statement,
+        starter_code_md="class Solution:\n    def solve(self, data):\n        # Your code here\n        pass\n",
+        is_active=True,
+    )
+    db.add(problem)
+    db.flush()
+    for skill, _ in skill_rows:
+        if skill.name in target_skills:
+            db.add(ProblemSkill(problem_id=problem.problem_id, skill_id=skill.skill_id))
+    for index, (input_blob, expected_blob) in enumerate(exercise.cases):
+        db.add(
+            TestCase(
+                problem_id=problem.problem_id,
+                name=f"Case {index + 1}",
+                visibility=("sample", "public")[index] if index < 2 else "hidden",
+                input_blob=input_blob,
+                expected_blob=expected_blob,
+            )
+        )
+    db.add(
+        Recommendation(
+            user_id=user.user_id,
+            problem_id=problem.problem_id,
+            reason_md="Personalized Python practice.",
+            algo_version="generated-practice",
+            is_consumed=True,
+        )
+    )
+    db.commit()
+    return ProblemSummary(
+        problem_id=problem.problem_id,
+        slug=problem.slug,
+        title=problem.title,
+        difficulty=difficulty,
+        source=problem.source,
+        skills=list(target_skills),
+        is_active=True,
+    )
 
 
 def _is_solved(db: Session, user_id: int, problem_id: int) -> bool:
@@ -163,11 +261,7 @@ def problem_detail(
     user: User = Depends(require_diagnostic_complete),
     db: Session = Depends(get_db),
 ) -> ProblemDetail:
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
 
     # Students can only open problems that have been recommended OR they've
     # already attempted — same gate as the list endpoint, applied per-problem
@@ -207,6 +301,15 @@ def problem_detail(
         )
         or 0
     )
+    user_status = (
+        db.scalar(
+            select(ProblemStatus.status).where(
+                ProblemStatus.user_id == user.user_id,
+                ProblemStatus.problem_id == problem_id,
+            )
+        )
+        or "not_started"
+    )
 
     return ProblemDetail(
         problem_id=problem.problem_id,
@@ -230,6 +333,7 @@ def problem_detail(
             for tc in visible_cases
         ],
         has_hidden_tests=hidden_count > 0,
+        user_status=user_status,
     )
 
 
@@ -264,6 +368,7 @@ def hint_preview(
     db: Session = Depends(get_db),
 ) -> dict:
     """Cost of the NEXT hint without actually requesting one. Used by the confirm modal."""
+    get_active_problem(db, user, problem_id)
     prior_count, prior_capped_cost = _hint_running_totals(db, user.user_id, problem_id)
     next_index = prior_count + 1
     raw_total_after = sum(_hint_cost_for(i + 1) for i in range(next_index))
@@ -290,11 +395,7 @@ def problem_hint(
     in hint_requests, and return the running cost tally. The cost is applied
     to the user's final score on the next Submit (see submissions.create_submission).
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
     _block_if_solved(db, user, problem_id)
 
     visible_cases = db.scalars(
@@ -366,11 +467,7 @@ def run_plain(
     NOT persisted, NOT penalized -- it's a free smoke test, like LeetCode's
     "Run Code" before "Submit".
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
     _block_if_solved(db, user, problem_id)
 
     visible_cases = db.scalars(
@@ -389,9 +486,9 @@ def run_plain(
     # Execute every case through the sandbox. The sandbox is what the LLM path
     # already uses for ground-truth pass/fail, so plain run and AI run agree
     # on correctness -- the difference is just whether LLM commentary runs.
-    from ..sandbox import PROBLEM_CONFIGS, run_all_cases
+    from ..sandbox import get_problem_config, run_all_cases
 
-    if problem.slug not in PROBLEM_CONFIGS:
+    if get_problem_config(problem.slug) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This problem has no sandbox config yet -- use 'Run with AI' instead.",
@@ -472,11 +569,7 @@ def run_with_ai(
     Submission(kind='run') so their severity points contribute to future
     Submit penalties. Passing runs are not persisted.
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
     _block_if_solved(db, user, problem_id)
 
     visible_cases = db.scalars(
@@ -565,10 +658,7 @@ def run_with_ai(
         score_time_complexity=result.score_time_complexity,
         inferred_big_o=result.inferred_big_o,
         summary_md=result.summary_md,
-        bullets=[
-            FeedbackBullet(kind=b.kind, text=b.text)
-            for b in result.bullets
-        ],
+        bullets=[FeedbackBullet(kind=b.kind, text=b.text) for b in result.bullets],
         runtime_ms=result.runtime_ms,
         memory_kb=result.memory_kb,
     )
@@ -587,11 +677,7 @@ def my_submissions(
     Failed Run attempts are intentionally omitted from this view — they exist
     only so failed-attempt severity points feed the score penalty.
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
 
     rows = db.scalars(
         select(Submission)
@@ -644,11 +730,7 @@ def my_attempt(
     Read-only review payload for a problem the user has solved: their accepted
     submission (with code + feedback + cases) plus the full hint history.
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
 
     accepted = db.scalar(
         select(Submission)
@@ -773,11 +855,7 @@ def ai_solve_stream(
       data: {"error": "..."}\\n\\n
       data: [DONE]\\n\\n
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
 
     # The live AI walkthrough is always accessible — no solved-gate. Students
     # can watch the tutor solve a problem at any time, including before they
@@ -839,11 +917,7 @@ def ai_tutor_turn(
     and decides whether to advance step_index. When the conversation reaches
     step 6 the LLM sets is_complete=true and the frontend stops sending turns.
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
 
     # Pick the first sample case so the tutor can reference it during the trace step.
     sample = db.scalar(
@@ -889,11 +963,7 @@ def ai_solution(
     students can view it any time, including before attempting. If no seeded
     `ai_solution` row exists, generate one on-demand via the LLM and cache it.
     """
-    problem = db.get(Problem, problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, problem_id)
 
     sol = db.scalar(
         select(AiSolution)

@@ -26,6 +26,8 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user
+from ..diagnostic_questions import QUESTIONS
+from ..exercises import GENERATED_PREFIX
 from ..llm import diagnostic_grader, recommender
 from ..models import (
     DiagnosticAttempt,
@@ -40,6 +42,7 @@ from ..models import (
 )
 from ..schemas import (
     DiagnosticItemResultOut,
+    DiagnosticQuestionOut,
     DiagnosticResultOut,
     DiagnosticSubmit,
     NextProblemSuggestion,
@@ -48,6 +51,24 @@ from ..schemas import (
 )
 
 router = APIRouter(prefix="/diagnostic", tags=["diagnostic"])
+
+
+@router.get("/questions", response_model=list[DiagnosticQuestionOut])
+def diagnostic_questions(
+    user: User = Depends(get_current_user),
+) -> list[DiagnosticQuestionOut]:
+    return [
+        DiagnosticQuestionOut(
+            id=q.id,
+            skill=q.skill,
+            tested_skills=list(q.tested_skills),
+            difficulty=q.difficulty,
+            question=q.question,
+            example=q.example,
+            starter=q.starter,
+        )
+        for q in QUESTIONS
+    ]
 
 
 # --------------------------- POST /api/diagnostic ---------------------------
@@ -61,43 +82,60 @@ def submit_diagnostic(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DiagnosticResultOut:
-    # 1) Build the grader inputs (resolve skill_id <-> skill_name)
+    if user.diagnostic_completed_at is not None:
+        return last_diagnostic(user, db)
+    # The server selects and grades its canonical questions. Only answers and
+    # timing are accepted from the client.
     skill_by_id = {s.skill_id: s for s in db.scalars(select(Skill)).all()}
     skill_by_name = {s.name: s for s in skill_by_id.values()}
-
-    def resolve_skill_name(item) -> str:
-        if item.skill_name:
-            return item.skill_name
-        if item.skill_id and item.skill_id in skill_by_id:
-            return skill_by_id[item.skill_id].name
-        return "General"
-
-    def normalize_tested_skills(item) -> list[str]:
-        # Prefer explicit tested_skills; fall back to [primary skill]; drop unknown names.
-        primary = resolve_skill_name(item)
-        names = list(item.tested_skills) if item.tested_skills else [primary]
-        seen, out = set(), []
-        for n in names:
-            if n in skill_by_name and n not in seen:
-                seen.add(n)
-                out.append(n)
-        return out or [primary]
-
-    grader_inputs = [
-        diagnostic_grader.DiagnosticItemInput(
-            order_index=it.order_index,
-            skill=resolve_skill_name(it),
-            tested_skills=normalize_tested_skills(it),
-            type=it.type,
-            question=it.question,
-            user_answer=it.user_answer or "",
-            correct_answer=it.correct_answer,
+    by_index = {item.order_index: item for item in payload.items}
+    if len(payload.items) != len(QUESTIONS) or set(by_index) != set(
+        range(1, len(QUESTIONS) + 1)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Submit an answer for each diagnostic question exactly once.",
         )
-        for it in payload.items
-    ]
+    grader_inputs = []
+    canonical_items = []
+    for index, question in enumerate(QUESTIONS, 1):
+        item = by_index[index]
+        if item.question_id and item.question_id != question.id:
+            raise HTTPException(
+                status_code=422,
+                detail="Diagnostic question does not match the current assessment.",
+            )
+        skill = skill_by_name.get(question.skill)
+        item = item.model_copy(
+            update={
+                "skill_id": skill.skill_id if skill else None,
+                "skill_name": question.skill,
+                "tested_skills": list(question.tested_skills),
+                "type": "coding",
+                "problem_id": None,
+                "question": question.question,
+                "correct_answer": question.reference,
+                "hints_used": 0,
+            }
+        )
+        canonical_items.append(item)
+        grader_inputs.append(
+            diagnostic_grader.DiagnosticItemInput(
+                order_index=index,
+                skill=question.skill,
+                tested_skills=list(question.tested_skills),
+                type="coding",
+                question=question.question,
+                user_answer=item.user_answer,
+                correct_answer=question.reference,
+            )
+        )
 
     # 2) Grade (LLM or heuristic, transparent to caller)
     graded = diagnostic_grader.grade_diagnostic(grader_inputs)
+    db.refresh(user, with_for_update=True)
+    if user.diagnostic_completed_at is not None:
+        return last_diagnostic(user, db)
 
     # 3) Persist attempt + items
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -113,10 +151,9 @@ def submit_diagnostic(
     db.add(attempt)
     db.flush()  # need attempt id
 
-    item_by_index = {it.order_index: it for it in payload.items}
     result_by_index = {r.order_index: r for r in graded.items}
 
-    for inp in payload.items:
+    for inp in canonical_items:
         result = result_by_index.get(inp.order_index)
         if result is None:
             continue
@@ -188,7 +225,10 @@ def last_diagnostic(
             DiagnosticAttempt.user_id == user.user_id,
             DiagnosticAttempt.status == "completed",
         )
-        .order_by(DiagnosticAttempt.finished_at.desc().nullslast())
+        .order_by(
+            DiagnosticAttempt.finished_at.desc(),
+            DiagnosticAttempt.diagnostic_attempt_id.desc(),
+        )
     )
     if attempt is None:
         raise HTTPException(
@@ -230,7 +270,11 @@ def _make_next_recommendation(
             )
         ).all()
     )
-    problems = db.scalars(select(Problem).where(Problem.is_active.is_(True))).all()
+    problems = db.scalars(
+        select(Problem).where(
+            Problem.is_active.is_(True), ~Problem.slug.startswith(GENERATED_PREFIX)
+        )
+    ).all()
     skills_by_problem: dict[int, list[str]] = {}
     rows = db.execute(
         select(ProblemSkill.problem_id, Skill.name)
@@ -327,6 +371,21 @@ def _build_result_out(
     items_out: list[DiagnosticItemResultOut] = []
     for it in items:
         g = graded_by_index.get(it.order_index)
+        question = next((q for q in QUESTIONS if q.question == it.question_md), None)
+        answer_kind = (
+            g.answer_kind
+            if g
+            else diagnostic_grader.classify_answer(it.user_answer or "")
+        )
+        tested_skills = list(question.tested_skills) if question else []
+        per_skill_scores = {
+            skill: (
+                0
+                if answer_kind == "pseudo_english" and skill == "Code Quality"
+                else it.score
+            )
+            for skill in tested_skills
+        }
         items_out.append(
             DiagnosticItemResultOut(
                 order_index=it.order_index,
@@ -335,16 +394,16 @@ def _build_result_out(
                     if it.skill_id in skill_by_id
                     else None
                 ),
-                tested_skills=list((g.per_skill_scores or {}).keys()) if g else [],
-                per_skill_scores=dict(g.per_skill_scores) if g else {},
-                type=item_type(it.question_md),
+                tested_skills=list(g.per_skill_scores) if g else tested_skills,
+                per_skill_scores=dict(g.per_skill_scores) if g else per_skill_scores,
+                type="coding" if question else item_type(it.question_md),
                 question=it.question_md or "",
                 user_answer=it.user_answer or "",
                 correct_answer=it.correct_answer,
                 is_correct=it.is_correct,
                 score=it.score,
                 explanation_md=it.explanation_md or "",
-                answer_kind=g.answer_kind if g else "code",
+                answer_kind=answer_kind,
             )
         )
 

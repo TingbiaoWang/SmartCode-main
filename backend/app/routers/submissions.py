@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..database import get_db
 from ..deps import get_current_user, require_diagnostic_complete
+from ..exercises import GENERATED_PREFIX
 from ..llm import recommender, submission_evaluator
 from ..models import (
     Feedback,
@@ -38,6 +39,7 @@ from ..models import (
     UserSkill,
     UserSkillHistory,
 )
+from .problems import get_active_problem
 
 # Mirror of problems.HINT_COST_BY_INDEX / HINT_TOTAL_CAP. Kept in sync deliberately —
 # the live tally shown in the editor must match what's deducted at Submit time.
@@ -458,7 +460,9 @@ def _make_recommendation(db: Session, user_id: int) -> list[Recommendation]:
         ).all()
     }
     problem_rows = db.scalars(
-        select(Problem).where(Problem.is_active.is_(True)).order_by(Problem.problem_id)
+        select(Problem)
+        .where(Problem.is_active.is_(True), ~Problem.slug.startswith(GENERATED_PREFIX))
+        .order_by(Problem.problem_id)
     ).all()
     skills_by_pid: dict[int, list[str]] = {}
     for pid, name in db.execute(
@@ -506,11 +510,7 @@ def create_submission(
     user: User = Depends(require_diagnostic_complete),
     db: Session = Depends(get_db),
 ) -> SubmissionDetail:
-    problem = db.get(Problem, payload.problem_id)
-    if problem is None or not problem.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
-        )
+    problem = get_active_problem(db, user, payload.problem_id)
 
     # Once a student has solved a problem, the only thing they can do with it is
     # review the existing submission. No re-attempts; no new hints; no new runs.
@@ -540,10 +540,11 @@ def create_submission(
     breakdown["hint_count"] = hint_count
     breakdown["hint_penalty"] = hint_penalty
     # Total deduction = scaled failed-attempt severity + flat hint points.
-    # Floor at 50 for accepted; floor at 50 for wrong_answer too (legacy behavior).
+    # Only accepted solutions have a minimum score.
     raw_deduction = _PENALTY_MULTIPLIER * breakdown["points"] + hint_penalty
     final_score = max(
-        _MIN_SCORE_AFTER_PENALTY, min(100, round(raw_score - raw_deduction))
+        _MIN_SCORE_AFTER_PENALTY if evaluation.status == "accepted" else 0,
+        min(100, round(raw_score - raw_deduction)),
     )
     adjustment = ScoreAdjustment(
         raw_score=raw_score,

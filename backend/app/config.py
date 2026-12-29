@@ -1,11 +1,15 @@
+from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=Path(__file__).resolve().parent.parent / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
     )
 
     database_url: str = "mysql+pymysql://root:12345678@127.0.0.1:3307/ai_tutor_system"
@@ -24,6 +28,8 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
     llm_max_tokens: int = 4096
+    llm_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    llm_retry_attempts: int = Field(default=2, ge=1, le=3)
 
     # Docker isolates untrusted submissions from the host. Local mode is useful
     # for development on machines without Docker.

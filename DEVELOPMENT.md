@@ -79,9 +79,10 @@ Edit `backend/.env` — the only required values for a fully working local insta
 | `JWT_SECRET` | Any long random string (generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"`) |
 | `GOOGLE_API_KEY` | Optional — leave blank to disable LLM; deterministic fallbacks keep the UI functional |
 
-Start the API server:
+Add the 15 course exercises after applying the SQL seeds, then start the API server. The course seed is safe to rerun on an existing database and preserves user progress.
 
 ```bash
+python -m scripts.seed_course_exercises
 uvicorn app.main:app --reload --port 8000
 ```
 

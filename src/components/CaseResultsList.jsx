@@ -15,6 +15,7 @@ export default function CaseResultsList({ result }) {
           <XCircle className="w-5 h-5" />
         )}
         {allPassed ? 'All test cases passed' : `${result.passed_count}/${result.total_count} test cases passed`}
+        {!allPassed && result.status && <span className="font-normal capitalize">({result.status.replaceAll('_', ' ')})</span>}
         {result.source === 'sandbox' && (
           <span className="ml-2 text-[10px] uppercase font-normal text-gray-500">plain run -- no AI commentary</span>
         )}

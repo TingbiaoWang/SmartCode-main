@@ -2,18 +2,20 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import settings
+from app.config import Settings, settings
 from app.database import Base, get_db
+from app.catalogue_expansion import EXERCISES, reference_code
 from app.diagnostic_questions import QUESTIONS
 from app.llm import client as llm_client, interactive_tutor
 from app.main import app
-from app.models import Skill, User
+from app.models import Problem, Skill, User
 from app.sandbox import run_all_cases
 from app.security import create_access_token
+from scripts.seed_course_exercises import seed_course_exercises
 
 
 @pytest.fixture
@@ -39,6 +41,7 @@ def learning_client(monkeypatch):
             )
         names = sorted(
             {skill for question in QUESTIONS for skill in question.tested_skills}
+            | {skill for exercise in EXERCISES for skill in exercise.skills}
         )
         db.add_all(
             Skill(name=name, display_order=index) for index, name in enumerate(names)
@@ -124,6 +127,11 @@ def test_generated_practice_can_be_run_and_submitted(learning_client):
     problem = learning_client.get(path, headers=headers).json()
     assert problem["has_hidden_tests"] and len(problem["test_cases"]) == 2
     assert learning_client.get(path, headers=auth(3)).status_code == 404
+    owner_problems = learning_client.get("/api/problems", headers=headers).json()
+    other_problems = learning_client.get("/api/problems", headers=auth(3)).json()
+    assert problem_id in {problem["problem_id"] for problem in owner_problems}
+    assert problem_id not in {problem["problem_id"] for problem in other_problems}
+
     code = "from collections import Counter\n\nclass Solution:\n    def solve(self, data):\n        return dict(Counter(data))"
     run = learning_client.post(f"{path}/run", headers=headers, json={"code": code})
     assert run.status_code == 200 and run.json()["passed_count"] == 2
@@ -175,3 +183,139 @@ def test_tutor_rejects_premature_completion(monkeypatch):
     ]
     payload.student_message = "The length."
     assert interactive_tutor.teach(payload).is_complete
+
+
+@pytest.fixture
+def seeded_exercises(learning_client):
+    database = app.dependency_overrides[get_db]()
+    try:
+        db = next(database)
+        assert seed_course_exercises(db) == 15
+        db.commit()
+        assert seed_course_exercises(db) == 0
+        problems = {
+            problem.slug: problem.problem_id for problem in db.scalars(select(Problem))
+        }
+        assert len(problems) == len(EXERCISES)
+        yield problems
+    finally:
+        database.close()
+
+
+def test_course_exercises_available_and_reference_solutions(
+    learning_client, seeded_exercises
+):
+    headers = auth(2)
+    problems = learning_client.get("/api/problems", headers=headers).json()
+    assert {problem["slug"] for problem in problems} == set(seeded_exercises)
+
+    database = app.dependency_overrides[get_db]()
+    try:
+        db = next(database)
+        for exercise in EXERCISES:
+            problem_id = seeded_exercises[exercise.slug]
+            detail = learning_client.get(f"/api/problems/{problem_id}", headers=headers)
+            assert detail.status_code == 200
+            assert detail.json()["has_hidden_tests"]
+            assert len(detail.json()["test_cases"]) == 2
+            cases = db.get(Problem, problem_id).test_cases
+            assert len(cases) == 5
+            assert sum(case.visibility == "hidden" for case in cases) == 3
+            results = run_all_cases(
+                slug=exercise.slug,
+                user_code=reference_code(exercise),
+                cases=[
+                    {
+                        "case_index": index,
+                        "input_blob": case.input_blob,
+                        "expected_blob": case.expected_blob,
+                    }
+                    for index, case in enumerate(cases, 1)
+                ],
+            )
+            assert len(results) == 5
+            assert all(result.passed for result in results), (exercise.slug, results)
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "passed"),
+    [
+        ("return sum(int(digit) for digit in str(abs(data)))", "accepted", 2),
+        ("return {}", "wrong_answer", 0),
+        ("return (", "compile_error", 0),
+        ("return 1 / 0", "runtime_error", 0),
+        ("return 10", "wrong_answer", 1),
+    ],
+)
+def test_run_and_ai_agree_without_gemini(
+    learning_client, seeded_exercises, body, status, passed
+):
+    problem_id = seeded_exercises["course-digit-sum"]
+    code = f"class Solution:\n    def solve(self, data):\n        {body}"
+    payload = {"code": code}
+    path = f"/api/problems/{problem_id}"
+    plain = learning_client.post(f"{path}/run", headers=auth(2), json=payload)
+    ai = learning_client.post(f"{path}/run-ai", headers=auth(2), json=payload)
+    assert plain.status_code == ai.status_code == 200
+    measured, reviewed = plain.json(), ai.json()
+    assert measured["status"] == reviewed["status"] == status
+    assert measured["passed_count"] == reviewed["passed_count"] == passed
+    assert [case["predicted_output"] for case in measured["cases"]] == [
+        case["predicted_output"] for case in reviewed["cases"]
+    ]
+    assert reviewed["score"] == 50 * passed
+    assert reviewed["source"] == "heuristic" and reviewed["ai_message"]
+    assert reviewed["score_edge_cases"] is None
+    assert reviewed["score_code_quality"] is None
+    assert reviewed["score_time_complexity"] is None
+
+
+@pytest.mark.parametrize("verdicts", [[False, True], [True], [True, True, True]])
+def test_ai_review_cannot_override_measured_results(
+    learning_client, seeded_exercises, monkeypatch, verdicts
+):
+    monkeypatch.setattr(llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(
+        llm_client,
+        "call_json",
+        lambda **kwargs: {
+            "cases": [
+                {"case_index": min(index, 2), "passed": passed}
+                for index, passed in enumerate(verdicts, 1)
+            ],
+            "score_edge_cases": 90,
+            "score_code_quality": 90,
+            "score_time_complexity": 90,
+        },
+    )
+    problem_id = seeded_exercises["course-digit-sum"]
+    response = learning_client.post(
+        f"/api/problems/{problem_id}/run-ai",
+        headers=auth(2),
+        json={"code": reference_code(EXERCISES[0])},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted" and result["passed_count"] == 2
+    assert result["source"] == "heuristic" and result["ai_message"]
+
+
+def test_gemini_settings_and_connection_error(monkeypatch, tmp_path):
+    import httpx
+
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert Settings.model_config["env_file"].is_absolute()
+    assert Settings.model_config["env_file"].name == ".env"
+    assert Settings.model_config["env_file"].parent.name == "backend"
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.5-flash-lite")
+    assert Settings().llm_model == "gemini-3.5-flash-lite"
+    monkeypatch.setattr(settings, "llm_model", "gemini-2.5-flash")
+    assert llm_client._thinking_config().thinking_budget == 0
+    monkeypatch.setattr(settings, "llm_model", "gemini-3.5-flash-lite")
+    assert llm_client._thinking_config().thinking_level == "MINIMAL"
+    error = llm_client._request_error(httpx.ConnectError("private connection detail"))
+    assert "Could not connect" in str(error)
+    assert "private connection detail" not in str(error)

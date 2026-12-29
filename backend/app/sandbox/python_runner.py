@@ -27,6 +27,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from ..catalogue_expansion import EXERCISES
 from .execution import ExecutionUnavailable, execute_harness, validate_student_code
 
 # --------------------------- Problem configuration -------------------------
@@ -146,6 +147,12 @@ PROBLEM_CONFIGS: dict[str, ProblemConfig] = {
         method="longestValidParentheses", params=["s"]
     ),
 }
+PROBLEM_CONFIGS.update(
+    {
+        exercise.slug: ProblemConfig(method="solve", params=["data"])
+        for exercise in EXERCISES
+    }
+)
 
 
 def get_problem_config(slug: str) -> ProblemConfig | None:
@@ -163,9 +170,26 @@ class CaseExecutionResult(BaseModel):
     actual_output: str  # canonical LC-style string ("" if error)
     expected_output: str  # normalized expected for comparison/display
     error: str | None = None  # exception class+message, or sandbox/config error
+    error_kind: Literal["compile_error", "runtime_error"] | None = None
     timed_out: bool = False
     elapsed_ms: int = 0  # wall time the user method took (per case)
     peak_memory_kb: int = 0  # peak Python-allocated memory during user method
+
+
+def execution_status(
+    results: list[CaseExecutionResult],
+) -> Literal[
+    "accepted", "wrong_answer", "runtime_error", "time_limit", "compile_error"
+]:
+    if results and all(case.passed for case in results):
+        return "accepted"
+    if any(case.error_kind == "compile_error" for case in results):
+        return "compile_error"
+    if any(case.timed_out for case in results):
+        return "time_limit"
+    if any(case.error for case in results):
+        return "runtime_error"
+    return "wrong_answer"
 
 
 # --------------------------- Subprocess harness ---------------------------
@@ -439,6 +463,7 @@ def run_case(
             actual_output="",
             expected_output=expected_normalized,
             error=f"Code validation error: {exc}",
+            error_kind="compile_error",
         )
     except OSError as exc:
         raise ExecutionUnavailable("Could not start the Python runner.") from exc
@@ -533,6 +558,7 @@ __all__ = [
     "ProblemConfig",
     "PROBLEM_CONFIGS",
     "get_problem_config",
+    "execution_status",
     "run_case",
     "run_all_cases",
 ]

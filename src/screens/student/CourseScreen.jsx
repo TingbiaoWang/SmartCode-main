@@ -34,10 +34,10 @@ export default function CourseScreen() {
       const response = await courseApi.ask({
         question: text,
         lesson_id: lessonId || null,
-        history: messages.slice(-16).map(({ role, content }) => ({ role, content: content.slice(0, 4000) })),
+        history: messages.filter((message) => message.source !== 'lesson').slice(-16).map(({ role, content }) => ({ role, content: content.slice(0, 4000) })),
       });
-      setMessages((previous) => [...previous, { role: 'student', content: text }, { role: 'tutor', content: response.answer }]);
-      setQuestion('');
+      setMessages((previous) => [...previous, { role: 'student', content: text, source: response.source }, { role: 'tutor', content: response.answer, source: response.source }]);
+      if (response.source === 'llm') setQuestion('');
     } catch (err) {
       setQuestionError(err.message);
     } finally {
@@ -78,7 +78,7 @@ export default function CourseScreen() {
             <div role="log" aria-label="Tutor conversation" className="my-4 max-h-96 space-y-3 overflow-y-auto text-sm">
               {messages.map((message, index) => (
                 <div key={index} className={`rounded-md p-3 ${message.role === 'student' ? 'bg-gray-100' : 'bg-indigo-50'}`}>
-                  <p className="mb-1 font-semibold text-gray-700">{message.role === 'student' ? 'You' : 'Tutor'}</p>
+                  <p className="mb-1 font-semibold text-gray-700">{message.role === 'student' ? 'You' : message.source === 'lesson' ? 'Course notes' : 'Tutor'}</p>
                   <TutorMarkdown text={message.content} />
                 </div>
               ))}

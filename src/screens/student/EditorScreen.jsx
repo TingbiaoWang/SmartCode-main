@@ -197,6 +197,7 @@ function ProblemEditor({ id, draftKey }) {
 
   const handleRun = async (mode = 'plain') => {
     setRunError('');
+    setRunResult(null);
     setRunning(true);
     setConsoleTab('result');
     try {
@@ -720,6 +721,10 @@ function SolutionsTab({ problem }) {
         history: wireHistory,
         studentMessage,
       });
+      if (turn.source !== 'llm') {
+        setError(turn.tutor_response);
+        return;
+      }
       // Append student turn (if any) + tutor turn
       setHistory((prev) => {
         const next = [...prev];
@@ -734,6 +739,7 @@ function SolutionsTab({ problem }) {
       setStepIndex(turn.step_index);
       setTotalSteps(turn.total_steps);
       setComplete(turn.is_complete);
+      setInput('');
     } catch (err) {
       setError(err.message || 'AI tutor turn failed.');
     } finally {
@@ -754,7 +760,6 @@ function SolutionsTab({ problem }) {
     e?.preventDefault?.();
     const text = input.trim();
     if (!text || busy || complete) return;
-    setInput('');
     sendTurn(text);
   };
 
@@ -1146,7 +1151,8 @@ function TestResultView({ runResult, running }) {
       {runResult.source === 'llm' && <AiEvaluationPanel result={runResult} />}
       {runResult.source === 'heuristic' && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          Gemini detailed evaluation did not complete. The test results below use the available fallback; detailed AI code review is unavailable for this run.
+          <p>{runResult.ai_message || 'Gemini detailed evaluation did not complete.'}</p>
+          <p className="mt-1">{runResult.passed_count}/{runResult.total_count} Python tests passed.</p>
         </div>
       )}
       {runResult.source === 'sandbox' && (
@@ -1173,7 +1179,7 @@ function TestResultView({ runResult, running }) {
           )}
         </div>
       )}
-      {!runResult.denied && !runResult.all_passed && (
+      {!runResult.denied && runResult.source !== 'sandbox' && !runResult.all_passed && (
         <div className="bg-amber-50 border-l-4 border-amber-500 p-3 rounded-r">
           <p className="text-xs text-amber-900">
             <strong>Heads up:</strong> failed runs are recorded and will reduce your

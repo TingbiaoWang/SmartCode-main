@@ -53,6 +53,12 @@ jobs:
           mysql -h 127.0.0.1 -P 3307 -u root -ptestpass ai_tutor_system < database/seed_cheatsheets.sql
           mysql -h 127.0.0.1 -P 3307 -u root -ptestpass ai_tutor_system < database/seed_users.sql
 
+      - name: Add course exercises
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql+pymysql://root:testpass@127.0.0.1:3307/ai_tutor_system
+        run: python -m scripts.seed_course_exercises
+
       - name: Run pytest
         env:
           DATABASE_URL: mysql+pymysql://root:testpass@127.0.0.1:3307/ai_tutor_system

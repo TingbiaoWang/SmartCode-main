@@ -79,7 +79,7 @@ Edit `backend/.env` — the only required values for a fully working local insta
 | `JWT_SECRET` | Any long random string (generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"`) |
 | `GOOGLE_API_KEY` | Optional — leave blank to disable LLM; deterministic fallbacks keep the UI functional |
 
-Add the 15 course exercises after applying the SQL seeds, then start the API server. The course seed is safe to rerun on an existing database and preserves user progress.
+Add the course exercises after applying the SQL seeds, then start the API server. The full catalogue contains 220 fixed problems. The course seed adds missing exercises and preserves user progress when rerun on an existing database.
 
 ```bash
 python -m scripts.seed_course_exercises

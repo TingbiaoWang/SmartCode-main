@@ -172,7 +172,7 @@ export default function FeedbackScreen() {
               {data.metrics?.inferred_big_o && (
                 <div className="text-xs text-gray-500 pt-2">
                   Inferred complexity:{' '}
-                  <code className="bg-white border border-gray-200 rounded px-1.5 py-0.5">
+                  <code translate="no" className="notranslate bg-white border border-gray-200 rounded px-1.5 py-0.5">
                     {data.metrics.inferred_big_o}
                   </code>
                 </div>

@@ -306,11 +306,11 @@ function TestCasesEditor({ problemId, problemTitle, onClose }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs font-mono">
                 <div>
                   <div className="text-[10px] uppercase font-semibold text-gray-500 mb-0.5">Input</div>
-                  <pre className="bg-gray-50 border border-gray-200 rounded p-2 whitespace-pre-wrap break-all max-h-32 overflow-y-auto">{tc.input_blob}</pre>
+                  <pre translate="no" className="notranslate bg-gray-50 border border-gray-200 rounded p-2 whitespace-pre-wrap break-all max-h-32 overflow-y-auto">{tc.input_blob}</pre>
                 </div>
                 <div>
                   <div className="text-[10px] uppercase font-semibold text-gray-500 mb-0.5">Expected</div>
-                  <pre className="bg-gray-50 border border-gray-200 rounded p-2 whitespace-pre-wrap break-all max-h-32 overflow-y-auto">{tc.expected_blob}</pre>
+                  <pre translate="no" className="notranslate bg-gray-50 border border-gray-200 rounded p-2 whitespace-pre-wrap break-all max-h-32 overflow-y-auto">{tc.expected_blob}</pre>
                 </div>
               </div>
             </div>
@@ -378,7 +378,11 @@ function TestCaseDraftModal({ draft, setDraft, onCancel, onSave }) {
               onChange={(e) => setDraft({ ...draft, input_blob: e.target.value })}
               placeholder={'nums = [2,7,11,15]\ntarget = 9'}
               rows={4}
-              className="w-full px-3 py-2 border border-gray-300 rounded text-sm font-mono focus:ring-2 focus:ring-indigo-500"
+              translate="no"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              className="notranslate w-full px-3 py-2 border border-gray-300 rounded text-sm font-mono focus:ring-2 focus:ring-indigo-500"
             />
           </div>
           <div>
@@ -388,7 +392,11 @@ function TestCaseDraftModal({ draft, setDraft, onCancel, onSave }) {
               onChange={(e) => setDraft({ ...draft, expected_blob: e.target.value })}
               placeholder="[0,1]"
               rows={2}
-              className="w-full px-3 py-2 border border-gray-300 rounded text-sm font-mono focus:ring-2 focus:ring-indigo-500"
+              translate="no"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              className="notranslate w-full px-3 py-2 border border-gray-300 rounded text-sm font-mono focus:ring-2 focus:ring-indigo-500"
             />
           </div>
         </div>
@@ -536,7 +544,11 @@ function ProblemForm({ initial, skills, onCancel, onSave }) {
                 rows={3}
                 value={form.starter_code_md || ''}
                 onChange={(e) => setForm({ ...form, starter_code_md: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono text-xs"
+                translate="no"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                className="notranslate w-full px-3 py-2 border border-gray-300 rounded-lg font-mono text-xs"
               />
             </Field>
           </div>

@@ -64,7 +64,7 @@ export default function CourseScreen() {
           {lesson && (
             <div className="mt-4 space-y-4">
               <p className="text-sm text-gray-700">{lesson.explanation}</p>
-              <pre className="overflow-x-auto rounded bg-gray-900 p-3 text-sm text-gray-100">{lesson.example}</pre>
+              <pre translate="no" className="notranslate overflow-x-auto rounded bg-gray-900 p-3 text-sm text-gray-100">{lesson.example}</pre>
               {lesson.practice_topic && (
                 <Link to={`/problems?topic=${lesson.practice_topic}`} className="text-sm font-semibold text-indigo-700 hover:underline">Practice this topic</Link>
               )}

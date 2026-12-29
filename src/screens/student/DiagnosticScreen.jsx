@@ -168,8 +168,11 @@ export default function DiagnosticScreen() {
             value={answers[q.id] ?? q.starter}
             aria-label={`Answer to question ${idx + 1}`}
             onChange={(e) => handleCode(q.id, e.target.value)}
+            translate="no"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
-            className="w-full h-48 p-4 bg-gray-900 text-green-400 font-mono text-sm rounded-lg border border-gray-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+            className="notranslate w-full h-48 p-4 bg-gray-900 text-green-400 font-mono text-sm rounded-lg border border-gray-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
           />
         </div>
       ))}
@@ -397,14 +400,14 @@ function ReviewItem({ item }) {
       <div className="mt-3 ml-8 grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
         <div>
           <div className="text-[10px] uppercase font-semibold text-gray-500 mb-1">Your answer</div>
-          <pre className="bg-white border border-gray-200 rounded p-2 font-mono whitespace-pre-wrap break-all">
+          <pre translate="no" className="notranslate bg-white border border-gray-200 rounded p-2 font-mono whitespace-pre-wrap break-all">
             {item.user_answer || '(blank)'}
           </pre>
         </div>
         {item.correct_answer && (
           <div>
             <div className="text-[10px] uppercase font-semibold text-gray-500 mb-1">Correct answer</div>
-            <pre className="bg-white border border-gray-200 rounded p-2 font-mono whitespace-pre-wrap break-all">
+            <pre translate="no" className="notranslate bg-white border border-gray-200 rounded p-2 font-mono whitespace-pre-wrap break-all">
               {item.correct_answer}
             </pre>
           </div>

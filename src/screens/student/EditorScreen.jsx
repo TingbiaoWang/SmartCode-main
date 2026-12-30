@@ -343,7 +343,7 @@ function ProblemEditor({ id, draftKey }) {
                 className="bg-gray-200 text-gray-800 px-4 py-1.5 rounded font-medium hover:bg-gray-300 transition flex items-center text-sm disabled:opacity-50"
               >
                 <Play className="w-4 h-4 mr-1.5" />
-                {running ? 'Running...' : 'Run'}
+                <span>{running ? 'Running...' : 'Run'}</span>
               </button>
               <button
                 onClick={() => handleRun('ai')}
@@ -352,7 +352,7 @@ function ProblemEditor({ id, draftKey }) {
                 className="bg-purple-600 text-white px-4 py-1.5 rounded font-medium hover:bg-purple-700 transition flex items-center text-sm disabled:opacity-50"
               >
                 <Sparkles className="w-4 h-4 mr-1.5" />
-                {running ? 'AI thinking...' : 'Run with AI'}
+                <span>{running ? 'AI thinking...' : 'Run with AI'}</span>
               </button>
               <button
                 onClick={handleSubmit}
@@ -360,7 +360,7 @@ function ProblemEditor({ id, draftKey }) {
                 className="bg-green-600 text-white px-4 py-1.5 rounded font-medium hover:bg-green-700 transition flex items-center text-sm disabled:opacity-50"
               >
                 <Send className="w-4 h-4 mr-1.5" />
-                {submitting ? 'Submitting...' : 'Submit'}
+                <span>{submitting ? 'Submitting...' : 'Submit'}</span>
               </button>
             </>
           )}
@@ -567,9 +567,9 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
       {sampleCases.map((c, i) => (
         <div key={i}>
           <h3 className="font-semibold text-gray-900 mb-2">Example {i + 1}:</h3>
-          <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap">
-            <div><span className="text-gray-500">Input:</span> <span translate="no" className="notranslate">{c.input_blob}</span></div>
-            <div><span className="text-gray-500">Output:</span> <span translate="no" className="notranslate">{c.expected_blob}</span></div>
+          <div translate="no" className="notranslate bg-gray-50 border border-gray-200 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap">
+            <div><span className="text-gray-500">Input:</span> {c.input_blob}</div>
+            <div><span className="text-gray-500">Output:</span> {c.expected_blob}</div>
           </div>
         </div>
       ))}
@@ -593,7 +593,7 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
                 <Lightbulb className="w-5 h-5 text-yellow-600 mr-2 mt-0.5 flex-shrink-0" />
                 <div>
                   <h4 className="font-semibold text-yellow-900 flex items-center gap-2">
-                    Hint {hint.hint_level > 0 ? `Level ${hint.hint_level}` : ''}
+                    <span>{hint.hint_level > 0 ? `Hint Level ${hint.hint_level}` : 'Hint'}</span>
                     {hint.source === 'heuristic' && (
                       <span className="text-[10px] uppercase tracking-wide font-normal text-yellow-700">
                         fallback
@@ -613,19 +613,19 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
               className="text-indigo-600 hover:text-indigo-700 font-medium text-sm flex items-center gap-1.5 disabled:opacity-50"
             >
               <Lightbulb className="w-4 h-4" />
-              {hintLoading
-                ? 'Loading hint...'
-                : hintPreview?.cap_reached
-                ? 'Hint cap reached'
-                : `Request hint${
-                    hintPreview ? ` (-${hintPreview.next_cost_points} pts)` : ''
-                  }`}
+              <span>
+                {hintLoading
+                  ? 'Loading hint...'
+                  : hintPreview?.cap_reached
+                  ? 'Hint cap reached'
+                  : `Request hint${
+                      hintPreview ? ` (-${hintPreview.next_cost_points} pts)` : ''
+                    }`}
+              </span>
             </button>
             {hintPreview && hintPreview.total_hints_used > 0 && (
               <span className="text-xs text-gray-500">
-                Used {hintPreview.total_hints_used} hint
-                {hintPreview.total_hints_used === 1 ? '' : 's'} so far — total {hintPreview.total_cost_so_far}/
-                {hintPreview.total_cap} points will be deducted on submit
+                {`Used ${hintPreview.total_hints_used} ${hintPreview.total_hints_used === 1 ? 'hint' : 'hints'} so far — total ${hintPreview.total_cost_so_far}/${hintPreview.total_cap} points will be deducted on submit`}
               </span>
             )}
           </div>
@@ -807,7 +807,7 @@ function SolutionsTab({ problem }) {
           {tutorStarted && (
             <>
               <span className="text-xs text-indigo-700 font-medium">
-                Step {stepIndex} of {totalSteps}
+                {`Step ${stepIndex} of ${totalSteps}`}
               </span>
               <div className="flex-1 max-w-xs bg-indigo-100 h-1.5 rounded-full overflow-hidden">
                 <div
@@ -937,7 +937,7 @@ function SubmissionsTab({ submissions }) {
   return (
     <div className="space-y-2">
       <h3 className="text-sm font-semibold text-gray-700 mb-1">
-        Your submissions ({submissions.length})
+        {`Your submissions (${submissions.length})`}
       </h3>
       {submissions.map((s) => {
         const open = expandedId === s.submission_id;
@@ -960,7 +960,7 @@ function SubmissionsTab({ submissions }) {
                 <span className="text-xs text-gray-700">{fmt(s.submitted_at)}</span>
               </span>
               <span className="flex items-center gap-3">
-                <span className="text-sm font-semibold text-gray-800">{s.score}/100</span>
+                <span className="text-sm font-semibold text-gray-800">{`${s.score}/100`}</span>
                 <span className="text-xs text-gray-400">{open ? '▲' : '▼'}</span>
               </span>
             </button>
@@ -1088,7 +1088,7 @@ function ConsolePanel({ cases, hasHiddenTests, activeCase, setActiveCase, consol
                       : 'bg-red-100 text-red-700'
                   }`}
                 >
-                  {passedCount}/{totalCount}
+                  {`${passedCount}/${totalCount}`}
                 </span>
               ) : null
             }
@@ -1123,7 +1123,7 @@ function ConsoleTab({ active, onClick, label, badge }) {
           : 'border-transparent text-gray-600 hover:text-gray-900'
       }`}
     >
-      {label}
+      <span>{label}</span>
       {badge}
     </button>
   );
@@ -1173,8 +1173,9 @@ function TestcasesView({ cases, hasHiddenTests, activeCase, setActiveCase, curre
 
 function TestResultView({ runResult, running }) {
   if (running) {
+    // Replace the loading panel as a unit if browser translation rewrites its text.
     return (
-      <div className="flex items-center justify-center py-8 text-gray-500 text-sm gap-2">
+      <div key="running" className="flex items-center justify-center py-8 text-gray-500 text-sm gap-2">
         <Sparkles className="w-4 h-4 text-indigo-500 animate-pulse" />
         AI is evaluating your code against the visible test cases...
       </div>
@@ -1190,7 +1191,7 @@ function TestResultView({ runResult, running }) {
   }
   const adj = runResult.score_adjustment;
   return (
-    <div className="space-y-3">
+    <div key="result" className="space-y-3">
       {runResult.source === 'llm' && <AiEvaluationPanel result={runResult} />}
       {runResult.source === 'heuristic' && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">

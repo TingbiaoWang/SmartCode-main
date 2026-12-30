@@ -272,6 +272,117 @@ def test_run_and_ai_agree_without_gemini(
     assert reviewed["score_time_complexity"] is None
 
 
+def test_solved_problem_allows_review_without_changing_score(
+    learning_client, seeded_exercises, monkeypatch
+):
+    problem_id = seeded_exercises["course-digit-sum"]
+    path = f"/api/problems/{problem_id}"
+    headers = auth(2)
+    code = reference_code(EXERCISES[0])
+    payload = {"code": code, "language": "python"}
+
+    # Reach the paid-hint cap before completing the exercise.
+    for _ in range(5):
+        hint = learning_client.post(f"{path}/hint", headers=headers, json=payload)
+        assert hint.status_code == 200
+    preview = learning_client.get(f"{path}/hint/preview", headers=headers).json()
+    assert preview["cap_reached"] and preview["total_cost_so_far"] == 25
+
+    submission = learning_client.post(
+        "/api/submissions", headers=headers, json={**payload, "problem_id": problem_id}
+    )
+    assert submission.status_code == 201
+    assert submission.json()["status"] == "accepted"
+    before = learning_client.get(f"{path}/my-attempt", headers=headers).json()
+    history = learning_client.get(f"{path}/my-submissions", headers=headers).json()
+    skills = learning_client.get("/api/me/skills", headers=headers).json()
+
+    # Completed problems retain the historic hint tally, but allow free review hints.
+    preview = learning_client.get(f"{path}/hint/preview", headers=headers).json()
+    assert preview["review_mode"] and not preview["cap_reached"]
+    assert preview["next_cost_points"] == 0
+    monkeypatch.setattr(llm_client, "is_available", lambda: True)
+
+    def review_hint(**kwargs):
+        assert "already solved this problem" in kwargs["user"]
+        return {"hint_text_md": "Review why the digit sum handles negative inputs."}
+
+    monkeypatch.setattr(llm_client, "call_json", review_hint)
+    for _ in range(2):
+        hint = learning_client.post(f"{path}/hint", headers=headers, json=payload)
+        assert hint.status_code == 200
+        assert hint.json()["source"] == "llm"
+        assert hint.json()["cost_points"] == 0
+        assert hint.json()["total_hints_used"] == 5
+        assert hint.json()["total_cost_points"] == 25
+
+    def ai_review(**kwargs):
+        return {
+            "cases": [
+                {"case_index": index, "passed": True, "explanation_md": "Reviewed."}
+                for index in (1, 2)
+            ],
+            "score_edge_cases": 90,
+            "score_code_quality": 90,
+            "score_time_complexity": 90,
+            "summary_md": "The code handles the visible examples.",
+        }
+
+    monkeypatch.setattr(llm_client, "call_json", ai_review)
+    plain = learning_client.post(f"{path}/run", headers=headers, json=payload)
+    ai = learning_client.post(f"{path}/run-ai", headers=headers, json=payload)
+    assert plain.status_code == ai.status_code == 200
+    assert plain.json()["all_passed"] and ai.json()["all_passed"]
+    assert ai.json()["source"] == "llm"
+
+    # A failed review run must not create a scored attempt.
+    monkeypatch.setattr(llm_client, "is_available", lambda: False)
+    failed = learning_client.post(
+        f"{path}/run-ai",
+        headers=headers,
+        json={"code": "class Solution:\n    def solve(self, data):\n        return {}"},
+    )
+    assert failed.status_code == 200 and not failed.json()["all_passed"]
+
+    monkeypatch.setattr(llm_client, "is_available", lambda: True)
+    monkeypatch.setattr(
+        llm_client,
+        "call_json",
+        lambda **kwargs: {
+            "tutor_response": "Explain how absolute value works.",
+            "step_index": 1,
+            "is_complete": False,
+        },
+    )
+    tutor = learning_client.post(f"{path}/ai-tutor/turn", headers=headers, json={})
+    assert tutor.status_code == 200 and tutor.json()["source"] == "llm"
+
+    repeated = learning_client.post(
+        "/api/submissions", headers=headers, json={**payload, "problem_id": problem_id}
+    )
+    assert repeated.status_code == 409
+    assert learning_client.get(f"{path}/my-attempt", headers=headers).json() == before
+    assert (
+        learning_client.get(f"{path}/my-submissions", headers=headers).json() == history
+    )
+    assert learning_client.get("/api/me/skills", headers=headers).json() == skills
+    assert learning_client.get(path, headers=headers).json()["user_status"] == "solved"
+
+
+def test_review_restores_legacy_newline_escapes():
+    from app.routers.problems import _review_code
+
+    source = (
+        'class Solution:\n    def solve(self, data):\n        return "\\n".join(data)'
+    )
+    legacy = (
+        r'class Solution:\n    def solve(self, data):\n        return "\n".join(data)'
+    )
+    assert _review_code(legacy) == source
+    assert _review_code(source) == source
+    assert _review_code(r'print("\n")') == r'print("\n")'
+
+
 @pytest.mark.parametrize("verdicts", [[False, True], [True], [True, True, True]])
 def test_ai_review_cannot_override_measured_results(
     learning_client, seeded_exercises, monkeypatch, verdicts

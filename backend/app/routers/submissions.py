@@ -519,8 +519,8 @@ def create_submission(
             detail="This problem has no Python execution configuration.",
         )
 
-    # Once a student has solved a problem, the only thing they can do with it is
-    # review the existing submission. No re-attempts; no new hints; no new runs.
+    # Completed problems support review runs and hints, while the accepted
+    # submission and its score remain final.
     if user.role != "admin":
         existing = db.scalar(
             select(ProblemStatus.status).where(
@@ -533,7 +533,7 @@ def create_submission(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     "You've already solved this problem. Open it in review mode to see "
-                    "your accepted code, feedback, and hints."
+                    "your accepted code and continue learning with AI."
                 ),
             )
 

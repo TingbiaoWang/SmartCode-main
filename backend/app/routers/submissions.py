@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 SPACED_REPETITION_COOLDOWN_DAYS = 14
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -392,26 +392,45 @@ def _apply_skill_updates(
 
 
 def _upsert_problem_status(
-    db: Session, user_id: int, problem_id: int, accepted: bool, score: int
+    db: Session,
+    ps: ProblemStatus | None,
+    user_id: int,
+    problem_id: int,
+    accepted: bool,
+    score: int,
+    previous_best: int | None,
 ) -> None:
-    ps = db.scalar(
-        select(ProblemStatus).where(
-            ProblemStatus.user_id == user_id, ProblemStatus.problem_id == problem_id
-        )
-    )
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if ps is None:
         ps = ProblemStatus(user_id=user_id, problem_id=problem_id)
         db.add(ps)
     ps.attempts_count = (ps.attempts_count or 0) + 1
     ps.last_attempted_at = now
-    ps.best_score = max(ps.best_score or 0, score)
     if accepted:
+        ps.best_score = max(previous_best or 0, score)
         ps.status = "solved"
         if ps.solved_at is None:
             ps.solved_at = now
-    elif ps.status != "solved":
+    elif ps.status == "solved":
+        if previous_best is not None:
+            ps.best_score = previous_best
+    else:
+        ps.best_score = max(ps.best_score or 0, score)
         ps.status = "attempted"
+
+
+def _best_accepted_score(user_id: int, problem_id: int):
+    return (
+        select(Submission.score)
+        .where(
+            Submission.user_id == user_id,
+            Submission.problem_id == problem_id,
+            Submission.kind == "submit",
+            Submission.status == "accepted",
+        )
+        .order_by(Submission.score.desc())
+        .limit(1)
+    )
 
 
 # --------------------------- recommendation -------------------------------
@@ -519,44 +538,64 @@ def create_submission(
             detail="This problem has no Python execution configuration.",
         )
 
-    # Completed problems support review runs and hints, while the accepted
-    # submission and its score remain final.
-    if user.role != "admin":
-        existing = db.scalar(
-            select(ProblemStatus.status).where(
-                ProblemStatus.user_id == user.user_id,
-                ProblemStatus.problem_id == payload.problem_id,
-            )
-        )
-        if existing == "solved":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "You've already solved this problem. Open it in review mode to see "
-                    "your accepted code and continue learning with AI."
-                ),
-            )
-
     evaluation = _evaluate_submission(db, problem, payload.code, payload.language)
 
-    raw_score = evaluation.score
-    breakdown = _compute_failed_attempts_penalty(db, user.user_id, payload.problem_id)
-    hint_count, hint_penalty = _compute_hint_penalty(
-        db, user.user_id, payload.problem_id
+    # Serialize submissions for a user, including the first attempt at a problem.
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite has no row-level FOR UPDATE; acquire its write lock first.
+        db.execute(
+            update(User)
+            .where(User.user_id == user.user_id)
+            .values(user_id=User.user_id)
+        )
+    else:
+        db.execute(
+            select(User.user_id).where(User.user_id == user.user_id).with_for_update()
+        )
+    existing = db.scalar(
+        select(ProblemStatus)
+        .where(
+            ProblemStatus.user_id == user.user_id,
+            ProblemStatus.problem_id == payload.problem_id,
+        )
+        .with_for_update()
     )
-    breakdown["hint_count"] = hint_count
-    breakdown["hint_penalty"] = hint_penalty
-    # Total deduction = scaled failed-attempt severity + flat hint points.
-    # Only accepted solutions have a minimum score.
-    raw_deduction = _PENALTY_MULTIPLIER * breakdown["points"] + hint_penalty
+    was_solved = existing is not None and existing.status == "solved"
+    previous_best = (
+        db.scalar(
+            _best_accepted_score(user.user_id, payload.problem_id).with_for_update()
+        )
+        if was_solved
+        else None
+    )
+
+    raw_score = evaluation.score
+    breakdown = None
+    raw_deduction = 0
+    penalty_points = 0
+    prior_failed_attempts = 0
+    # First-time attempts retain the original scoring rules. Once solved, every
+    # new submission is evaluated independently, with free review runs and hints.
+    if not was_solved:
+        breakdown = _compute_failed_attempts_penalty(
+            db, user.user_id, payload.problem_id
+        )
+        hint_count, hint_penalty = _compute_hint_penalty(
+            db, user.user_id, payload.problem_id
+        )
+        breakdown["hint_count"] = hint_count
+        breakdown["hint_penalty"] = hint_penalty
+        raw_deduction = _PENALTY_MULTIPLIER * breakdown["points"] + hint_penalty
+        penalty_points = round(breakdown["points"]) + hint_penalty
+        prior_failed_attempts = breakdown["prior_failed_attempts"]
     final_score = max(
         _MIN_SCORE_AFTER_PENALTY if evaluation.status == "accepted" else 0,
         min(100, round(raw_score - raw_deduction)),
     )
     adjustment = ScoreAdjustment(
         raw_score=raw_score,
-        penalty_points=round(breakdown["points"]) + hint_penalty,
-        prior_failed_attempts=breakdown["prior_failed_attempts"],
+        penalty_points=penalty_points,
+        prior_failed_attempts=prior_failed_attempts,
         final_score=final_score,
     )
 
@@ -591,7 +630,9 @@ def create_submission(
 
     accepted = evaluation.status == "accepted"
     bullets = [FeedbackBullet(kind=b.kind, text=b.text) for b in evaluation.bullets]
-    penalty_bullet = _build_penalty_bullet(raw_score, final_score, breakdown)
+    penalty_bullet = (
+        _build_penalty_bullet(raw_score, final_score, breakdown) if breakdown else None
+    )
     if penalty_bullet is not None:
         bullets.insert(0, penalty_bullet)
     db.add(
@@ -603,10 +644,25 @@ def create_submission(
         )
     )
 
-    deltas = _apply_skill_updates(db, user.user_id, problem, evaluation, final_score)
-    _upsert_problem_status(db, user.user_id, payload.problem_id, accepted, final_score)
+    improved = accepted and previous_best is not None and final_score > previous_best
+    deltas = (
+        _apply_skill_updates(db, user.user_id, problem, evaluation, final_score)
+        if not was_solved or improved
+        else []
+    )
+    _upsert_problem_status(
+        db,
+        existing,
+        user.user_id,
+        payload.problem_id,
+        accepted,
+        final_score,
+        previous_best,
+    )
 
-    next_recs = _make_recommendation(db, user.user_id) if accepted else []
+    next_recs = (
+        _make_recommendation(db, user.user_id) if accepted and not was_solved else []
+    )
     next_suggestions: list[NextProblemSuggestion] = []
     for rec in next_recs:
         next_p = db.get(Problem, rec.problem_id)
@@ -705,6 +761,9 @@ def _build_submission_detail(
         language=submission.language,
         status=submission.status,
         score=submission.score,
+        best_score=db.scalar(
+            _best_accepted_score(submission.user_id, submission.problem_id)
+        ),
         submitted_at=submission.submitted_at,
         total_runtime_ms=submission.total_runtime_ms,
         total_memory_kb=submission.total_memory_kb,

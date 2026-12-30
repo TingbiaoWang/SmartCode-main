@@ -193,6 +193,17 @@ def list_problems(
         ).where(ProblemStatus.user_id == user.user_id)
     ).all()
     status_by_pid = {pid: (s, score) for pid, s, score in status_rows}
+    best_accepted_by_pid = dict(
+        db.execute(
+            select(Submission.problem_id, func.max(Submission.score))
+            .where(
+                Submission.user_id == user.user_id,
+                Submission.kind == "submit",
+                Submission.status == "accepted",
+            )
+            .group_by(Submission.problem_id)
+        ).all()
+    )
 
     base = select(Problem).where(Problem.is_active.is_(True))
     if user.role == "admin":
@@ -239,7 +250,11 @@ def list_problems(
                 skills=skills_by_pid.get(p.problem_id, []),
                 is_active=p.is_active,
                 user_status=s,
-                best_score=score,
+                best_score=(
+                    best_accepted_by_pid.get(p.problem_id, score)
+                    if s == "solved"
+                    else score
+                ),
             )
         )
     return out
@@ -732,7 +747,7 @@ def my_attempt(
     db: Session = Depends(get_db),
 ) -> MyAttemptOut:
     """
-    Read-only review payload for a problem the user has solved: their accepted
+    Review payload for a problem the user has solved: their highest-scoring accepted
     submission (with code + feedback + cases) plus the full hint history.
     """
     problem = get_active_problem(db, user, problem_id)
@@ -745,7 +760,8 @@ def my_attempt(
             Submission.kind == "submit",
             Submission.status == "accepted",
         )
-        .order_by(Submission.submission_id.desc())
+        .order_by(Submission.score.desc(), Submission.submission_id.desc())
+        .limit(1)
     )
     if accepted is None:
         raise HTTPException(
@@ -777,6 +793,7 @@ def my_attempt(
         language=accepted.language,
         status=accepted.status,
         score=accepted.score,
+        best_score=accepted.score,
         submitted_at=accepted.submitted_at,
         total_runtime_ms=accepted.total_runtime_ms,
         total_memory_kb=accepted.total_memory_kb,

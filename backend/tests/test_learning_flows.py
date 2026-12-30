@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -12,7 +13,7 @@ from app.catalogue_expansion import EXERCISES, reference_code
 from app.diagnostic_questions import QUESTIONS
 from app.llm import client as llm_client, interactive_tutor
 from app.main import app
-from app.models import Problem, Skill, User
+from app.models import Problem, ProblemStatus, Skill, User
 from app.sandbox import run_all_cases
 from app.security import create_access_token
 from scripts.seed_course_exercises import seed_course_exercises
@@ -293,6 +294,7 @@ def test_solved_problem_allows_review_without_changing_score(
     )
     assert submission.status_code == 201
     assert submission.json()["status"] == "accepted"
+    assert submission.json()["score"] == submission.json()["best_score"] == 75
     before = learning_client.get(f"{path}/my-attempt", headers=headers).json()
     history = learning_client.get(f"{path}/my-submissions", headers=headers).json()
     skills = learning_client.get("/api/me/skills", headers=headers).json()
@@ -357,16 +359,84 @@ def test_solved_problem_allows_review_without_changing_score(
     tutor = learning_client.post(f"{path}/ai-tutor/turn", headers=headers, json={})
     assert tutor.status_code == 200 and tutor.json()["source"] == "llm"
 
-    repeated = learning_client.post(
-        "/api/submissions", headers=headers, json={**payload, "problem_id": problem_id}
-    )
-    assert repeated.status_code == 409
     assert learning_client.get(f"{path}/my-attempt", headers=headers).json() == before
     assert (
         learning_client.get(f"{path}/my-submissions", headers=headers).json() == history
     )
     assert learning_client.get("/api/me/skills", headers=headers).json() == skills
     assert learning_client.get(path, headers=headers).json()["user_status"] == "solved"
+
+    # A fresh submission can improve the original score without old hint penalties.
+    monkeypatch.setattr(llm_client, "is_available", lambda: False)
+
+    def resubmit(source):
+        response = learning_client.post(
+            "/api/submissions",
+            headers=headers,
+            json={**payload, "code": source, "problem_id": problem_id},
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    improved_code = code + "\n# improved solution"
+    improved = resubmit(improved_code)
+    assert improved["status"] == "accepted"
+    assert improved["score"] == improved["best_score"] == 100
+    assert improved["score_adjustment"]["penalty_points"] == 0
+
+    # Equal scores choose the more recent passing code.
+    best_code = code + "\n# latest best solution"
+    best = resubmit(best_code)
+    assert best["score"] == best["best_score"] == 100
+    assert best["skills_updated"] == []
+    skills_after_best = learning_client.get("/api/me/skills", headers=headers).json()
+
+    # Use a deterministic lower quality grade with real passing Python results.
+    from app.llm import submission_evaluator
+
+    evaluate = submission_evaluator.evaluate_submission
+
+    def lower_quality(evaluation_input):
+        result = evaluate(evaluation_input)
+        if result.status == "accepted":
+            return result.model_copy(update={"score": 82, "score_code_quality": 40})
+        return result
+
+    monkeypatch.setattr(submission_evaluator, "evaluate_submission", lower_quality)
+    lower = resubmit(code + "\n# lower quality solution")
+    assert lower["status"] == "accepted" and lower["score"] == 82
+    assert lower["best_score"] == 100 and lower["skills_updated"] == []
+    failed = resubmit("class Solution:\n    def solve(self, data):\n        return {}")
+    assert failed["status"] != "accepted" and failed["best_score"] == 100
+    assert failed["skills_updated"] == []
+
+    attempt = learning_client.get(f"{path}/my-attempt", headers=headers).json()
+    assert attempt["submission"]["code"] == best_code
+    assert attempt["submission"]["submission_id"] == best["submission_id"]
+    assert attempt["hint_total_cost"] == 25
+    submissions = learning_client.get(f"{path}/my-submissions", headers=headers).json()
+    assert [s["submission_id"] for s in submissions] == [
+        s["submission_id"] for s in (failed, lower, best, improved, submission.json())
+    ]
+    problems = learning_client.get("/api/problems", headers=headers).json()
+    summary = next(p for p in problems if p["problem_id"] == problem_id)
+    assert summary["user_status"] == "solved" and summary["best_score"] == 100
+    feedback = learning_client.get(
+        f"/api/submissions/{lower['submission_id']}", headers=headers
+    ).json()
+    assert feedback["score"] == 82 and feedback["best_score"] == 100
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        progress = db.scalar(
+            select(ProblemStatus).where(
+                ProblemStatus.user_id == 2, ProblemStatus.problem_id == problem_id
+            )
+        )
+        assert progress.status == "solved"
+        assert progress.best_score == 100 and progress.attempts_count == 5
+    assert (
+        learning_client.get("/api/me/skills", headers=headers).json()
+        == skills_after_best
+    )
 
 
 def test_review_restores_legacy_newline_escapes():

@@ -354,6 +354,7 @@ class SubmissionDetail(BaseModel):
         "compile_error",
     ]
     score: int
+    best_score: Optional[int] = None
     submitted_at: datetime
     total_runtime_ms: Optional[int] = None
     total_memory_kb: Optional[int] = None
@@ -371,7 +372,7 @@ class SubmissionDetail(BaseModel):
     grader_source: Optional[Literal["llm", "heuristic"]] = None
     score_adjustment: Optional[ScoreAdjustment] = None
     # Optional — populated by GET /problems/:id/my-attempt and similar review endpoints
-    # so the read-only solved view can show the user's accepted source.
+    # so the solved editor can load the user's best accepted source.
     code: Optional[str] = None
 
 
@@ -404,7 +405,7 @@ class MySubmissionListItem(BaseModel):
 
 
 class MyAttemptOut(BaseModel):
-    """Read-only view a student gets after they've solved a problem."""
+    """Best accepted submission and hint history for a solved problem."""
 
     submission: SubmissionDetail
     hints: list[HintRecord]

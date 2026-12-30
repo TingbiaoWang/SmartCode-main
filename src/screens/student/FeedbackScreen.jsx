@@ -109,6 +109,11 @@ export default function FeedbackScreen() {
               <span className="text-[10px] uppercase tracking-wide text-gray-500">AI review unavailable</span>
             )}
           </div>
+          {data.best_score != null && (
+            <p className="text-sm font-semibold text-green-700 mt-2">
+              {`Best score: ${data.best_score}/100`}
+            </p>
+          )}
           {data.score_adjustment && data.score_adjustment.raw_score > data.score_adjustment.final_score && (
             <p className="text-sm text-amber-700 mt-2">
               Adjusted from <span className="font-semibold">{data.score_adjustment.raw_score}</span>
@@ -261,6 +266,13 @@ export default function FeedbackScreen() {
         <div className="flex flex-wrap gap-3">
           {accepted ? (
             <>
+              <button
+                onClick={() => navigate(`/problems/${data.problem_id}`)}
+                className="flex-1 bg-gray-200 text-gray-700 px-6 py-3 rounded-lg font-semibold hover:bg-gray-300 transition flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Try Again
+              </button>
               <button
                 onClick={() => navigate('/dashboard')}
                 className="flex-1 bg-gray-200 text-gray-700 px-6 py-3 rounded-lg font-semibold hover:bg-gray-300 transition"

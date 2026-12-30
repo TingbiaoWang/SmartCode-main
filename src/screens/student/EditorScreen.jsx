@@ -97,8 +97,7 @@ function ProblemEditor({ id, draftKey }) {
   const [hintPreview, setHintPreview] = useState(null);
   const [hintConfirm, setHintConfirm] = useState(false);
 
-  // Solved-review state: populated only when the user already solved this problem.
-  // Review the accepted code with runs, AI feedback, and hints.
+  // Best accepted submission, available when the problem has been solved.
   const [reviewData, setReviewData] = useState(null);
 
   // History of user's Submit attempts for this problem (newest first). Powers
@@ -122,11 +121,23 @@ function ProblemEditor({ id, draftKey }) {
           if (!cancelled) setMySubmissions(list || []);
         }).catch(() => {});
         if (data.user_status === 'solved') {
-          // Solved — load the accepted code instead of the starter or draft.
+          // Keep an unfinished rewrite, otherwise load the best accepted code.
           const attempt = await problemsApi.myAttempt(id);
           if (!cancelled) {
+            const s = attempt.submission;
+            const code = readDraft(draftKey, s.code || '');
             setReviewData(attempt);
-            setEditorInitialValue(attempt.submission.code || '');
+            setEditorInitialValue(code);
+            if (code === (s.code || '')) {
+              setRunResult({
+                cases: s.cases || [],
+                passed_count: s.metrics?.passed_count ?? (s.cases || []).filter((c) => c.passed).length,
+                total_count: s.metrics?.total_count ?? (s.cases || []).length,
+                all_passed: true,
+                status: s.status,
+                source: s.grader_source,
+              });
+            }
           }
         } else {
           setEditorInitialValue(readDraft(draftKey, data.starter_code_md || ''));
@@ -152,6 +163,8 @@ function ProblemEditor({ id, draftKey }) {
   const updateCode = useCallback((value) => {
     saveDraft(draftKey, value ?? '');
     setRunResult(null);
+    setRunError('');
+    setSubmitError('');
   }, [draftKey]);
 
   const handleEditorMount = useCallback((editor) => {
@@ -174,7 +187,7 @@ function ProblemEditor({ id, draftKey }) {
       setEditorInitialValue(initialCode);
     }
     setRunResult(null);
-    saveDraft(draftKey, null);
+    saveDraft(draftKey, reviewData ? initialCode : null);
   };
 
   // Step 1: user clicks "Request Hint" -> we fetch the cost preview and open the confirm modal.
@@ -222,7 +235,7 @@ function ProblemEditor({ id, draftKey }) {
         ? problemsApi.runWithAi(problem.problem_id, { code, language })
         : problemsApi.run(problem.problem_id, { code, language });
       const result = await apiCall;
-      setRunResult(result);
+      if (getCurrentCode() === code) setRunResult(result);
     } catch (err) {
       setRunError(err.message || 'Run failed.');
     } finally {
@@ -244,9 +257,7 @@ function ProblemEditor({ id, draftKey }) {
         navigate(`/feedback/${result.submission_id}`);
         return;
       }
-      // Strict gate: any failed case denies the submission. Stay on the editor
-      // and surface the failures inline; the failed submit was still recorded
-      // server-side and now counts double a failed run toward the next score.
+      // Keep failed submissions in history and show their test results in the editor.
       const passed = result.metrics?.passed_count ?? (result.cases || []).filter((c) => c.passed).length;
       const total = result.metrics?.total_count ?? (result.cases || []).length;
       setRunResult({
@@ -293,22 +304,6 @@ function ProblemEditor({ id, draftKey }) {
     );
   }
 
-  // Solved-review pre-computed runResult (drives the Test Result tab).
-  const reviewRunResult = reviewData
-    ? {
-        cases: reviewData.submission.cases || [],
-        passed_count:
-          reviewData.submission.metrics?.passed_count ??
-          (reviewData.submission.cases || []).filter((c) => c.passed).length,
-        total_count:
-          reviewData.submission.metrics?.total_count ??
-          (reviewData.submission.cases || []).length,
-        all_passed: true,
-        status: reviewData.submission.status,
-        source: reviewData.submission.grader_source,
-      }
-    : null;
-
   return (
     <div className="flex flex-col h-[calc(100vh-65px)] bg-gray-100">
       {/* Top action bar */}
@@ -324,7 +319,7 @@ function ProblemEditor({ id, draftKey }) {
           {reviewData && (
             <span className="flex items-center text-sm font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded">
               <CheckCircle2 className="w-4 h-4 mr-1.5" />
-              <span>{`Solved — Score ${reviewData.submission.score}/100`}</span>
+              <span>{`Solved — Best score ${reviewData.submission.score}/100`}</span>
             </span>
           )}
           <button
@@ -340,30 +335,21 @@ function ProblemEditor({ id, draftKey }) {
             onClick={() => handleRun('ai')}
             disabled={running || submitting}
             title={reviewData
-              ? 'Review your accepted code with AI feedback'
+              ? 'Review your current code with AI feedback for free'
               : 'Run + ask the AI for severity, code-quality, and per-case feedback (slower, counts toward score)'}
             className="bg-purple-600 text-white px-4 py-1.5 rounded font-medium hover:bg-purple-700 transition flex items-center text-sm disabled:opacity-50"
           >
             <Sparkles className="w-4 h-4 mr-1.5" />
             <span>{running ? 'AI thinking...' : 'Run with AI'}</span>
           </button>
-          {reviewData ? (
-            <button
-              onClick={() => navigate('/problems')}
-              className="bg-indigo-600 text-white px-4 py-1.5 rounded font-medium hover:bg-indigo-700 transition text-sm"
-            >
-              Back to problems
-            </button>
-          ) : (
-            <button
-              onClick={handleSubmit}
-              disabled={running || submitting}
-              className="bg-green-600 text-white px-4 py-1.5 rounded font-medium hover:bg-green-700 transition flex items-center text-sm disabled:opacity-50"
-            >
-              <Send className="w-4 h-4 mr-1.5" />
-              <span>{submitting ? 'Submitting...' : 'Submit'}</span>
-            </button>
-          )}
+          <button
+            onClick={handleSubmit}
+            disabled={running || submitting}
+            className="bg-green-600 text-white px-4 py-1.5 rounded font-medium hover:bg-green-700 transition flex items-center text-sm disabled:opacity-50"
+          >
+            <Send className="w-4 h-4 mr-1.5" />
+            <span>{submitting ? 'Submitting...' : reviewData ? 'Resubmit' : 'Submit'}</span>
+          </button>
         </div>
       </div>
 
@@ -397,7 +383,6 @@ function ProblemEditor({ id, draftKey }) {
                   language={language}
                   setLanguage={setLanguage}
                   onReset={handleReset}
-                  readOnly={!!reviewData}
                 />
               </Panel>
 
@@ -411,7 +396,7 @@ function ProblemEditor({ id, draftKey }) {
                   setActiveCase={setActiveCase}
                   consoleTab={consoleTab}
                   setConsoleTab={setConsoleTab}
-                  runResult={runResult || reviewRunResult}
+                  runResult={runResult}
                   running={running}
                   reviewMode={!!reviewData}
                 />
@@ -452,7 +437,7 @@ function HintConfirmModal({ preview, onCancel, onConfirm }) {
             </h3>
             {preview.review_mode ? (
               <p className="text-sm text-gray-600 mt-1">
-                The AI will review your accepted code and suggest a useful point to study.
+                The AI will review your current code and suggest a useful point to study.
                 This hint is free and your saved score stays the same.
               </p>
             ) : (
@@ -539,7 +524,7 @@ function ProblemPanel({ problem, activeTab, setActiveTab, showHint, hint, hintLo
           <SolutionsTab problem={problem} reviewData={reviewData} />
         )}
         {activeTab === 'submissions' && (
-          <SubmissionsTab submissions={mySubmissions} />
+          <SubmissionsTab submissions={mySubmissions} bestSubmissionId={reviewData?.submission.submission_id} />
         )}
       </div>
     </div>
@@ -657,11 +642,10 @@ function SolvedBanner({ reviewData }) {
         <CheckCircle2 className="w-6 h-6 text-green-600 flex-shrink-0 mt-0.5" />
         <div className="flex-1">
           <p className="font-semibold text-green-900">
-            You solved this problem on {when} - score {s.score}/100
+            {`Best accepted submission: ${s.score}/100 (${when})`}
           </p>
           <p className="text-sm text-green-800 mt-1">
-            Review your accepted code with Run, Run with AI, hints, and Solutions.
-            Your submitted code and saved score stay the same.
+            You can edit and resubmit your code to improve your score. All submissions are saved, and your highest passing score is retained.
           </p>
         </div>
       </div>
@@ -675,7 +659,7 @@ function SolvedReviewSections({ reviewData }) {
     <div className="space-y-4">
       {s.feedback_summary_md && (
         <div className="bg-blue-50 border-l-4 border-blue-600 p-4 rounded-r">
-          <h3 className="font-semibold text-blue-900 mb-1">AI feedback</h3>
+          <h3 className="font-semibold text-blue-900 mb-1">AI feedback on your best submission</h3>
           <p className="text-sm text-blue-900">{s.feedback_summary_md}</p>
           {s.feedback_bullets?.length > 0 && (
             <ul className="text-sm text-blue-800 mt-2 space-y-1">
@@ -921,7 +905,7 @@ function TutorBubble({ role, content, stepIndex }) {
   );
 }
 
-function SubmissionsTab({ submissions }) {
+function SubmissionsTab({ submissions, bestSubmissionId }) {
   const [expandedId, setExpandedId] = useState(null);
 
   if (!submissions || submissions.length === 0) {
@@ -965,6 +949,9 @@ function SubmissionsTab({ submissions }) {
                 <span className={`px-2 py-0.5 rounded text-xs font-semibold ${statusClass(s.status)}`}>
                   {s.status.replace('_', ' ')}
                 </span>
+                {s.submission_id === bestSubmissionId && (
+                  <span className="text-xs font-semibold text-green-700">Best</span>
+                )}
                 <span className="font-mono text-xs text-gray-500">
                   {s.passed_count != null && s.total_count != null
                     ? `${s.passed_count}/${s.total_count}`
@@ -1010,14 +997,13 @@ function configurePythonEditor(editor) {
   });
 }
 
-function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onReset, readOnly = false }) {
+function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onReset }) {
   return (
     <div className="flex flex-col h-full bg-[#1e1e1e]">
       <div className="flex items-center justify-between px-3 py-2 bg-[#252526] border-b border-black/30">
         <select
           value={language}
           onChange={(e) => setLanguage(e.target.value)}
-          disabled={readOnly}
           className="bg-[#3c3c3c] text-gray-200 text-xs px-2 py-1 rounded border border-black/30 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60"
         >
           <option value="python">Python 3</option>
@@ -1025,17 +1011,13 @@ function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onR
           <option value="java" disabled>Java (soon)</option>
           <option value="cpp" disabled>C++ (soon)</option>
         </select>
-        {readOnly ? (
-          <span className="text-[10px] uppercase tracking-wide text-green-400">Read-only — your accepted code</span>
-        ) : (
-          <button
-            onClick={onReset}
-            title="Reset to starter code"
-            className="text-gray-400 hover:text-gray-200 p-1.5 rounded hover:bg-white/10"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-        )}
+        <button
+          onClick={onReset}
+          title="Reset to starter code"
+          className="text-gray-400 hover:text-gray-200 p-1.5 rounded hover:bg-white/10"
+        >
+          <RotateCcw className="w-4 h-4" />
+        </button>
       </div>
 
       <div translate="no" className="notranslate flex-1 min-h-0">
@@ -1047,7 +1029,6 @@ function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onR
           language="python"
           theme="vs-dark"
           options={{
-            readOnly,
             extraEditorClassName: 'notranslate',
             fontSize: 14,
             minimap: { enabled: false },
@@ -1224,10 +1205,11 @@ function TestResultView({ runResult, running, reviewMode }) {
             <span>Submission denied — all test cases must pass.</span>
           </p>
           <p className="text-xs text-red-800 mt-1">
-            This failed submit was logged and will deduct points from your final score
-            when you eventually pass. Failed submits weigh 2x failed runs.
+            {reviewMode
+              ? 'This failed submission is saved in your history. Your best score is retained.'
+              : 'This failed submit was logged and will deduct points from your final score when you eventually pass. Failed submits weigh 2x failed runs.'}
           </p>
-          {adj && (
+          {adj && !reviewMode && (
             <p className="text-[11px] text-red-700 mt-1">
               {`Current accumulated penalty: ${adj.penalty_points} severity points across ${adj.prior_failed_attempts} prior failed ${adj.prior_failed_attempts === 1 ? 'attempt' : 'attempts'}.`}
             </p>

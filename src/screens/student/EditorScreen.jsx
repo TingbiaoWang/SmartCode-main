@@ -317,12 +317,12 @@ function ProblemEditor({ id, draftKey }) {
           <ArrowLeft className="w-4 h-4 mr-1" />
           Problem List
         </Link>
-        <div translate="no" className="notranslate flex items-center gap-2">
+        <div className="flex items-center gap-2">
           {reviewData ? (
             <>
               <span className="flex items-center text-sm font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded">
                 <CheckCircle2 className="w-4 h-4 mr-1.5" />
-                Solved — Score {reviewData.submission.score}/100
+                <span>{`Solved — Score ${reviewData.submission.score}/100`}</span>
               </span>
               <button
                 onClick={() => navigate('/problems')}
@@ -567,9 +567,15 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
       {sampleCases.map((c, i) => (
         <div key={i}>
           <h3 className="font-semibold text-gray-900 mb-2">Example {i + 1}:</h3>
-          <div translate="no" className="notranslate bg-gray-50 border border-gray-200 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap">
-            <div><span className="text-gray-500">Input:</span> {c.input_blob}</div>
-            <div><span className="text-gray-500">Output:</span> {c.expected_blob}</div>
+          <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 text-sm space-y-2">
+            <div>
+              <div className="text-gray-500">Input:</div>
+              <pre translate="no" className="notranslate font-mono whitespace-pre-wrap">{c.input_blob}</pre>
+            </div>
+            <div>
+              <div className="text-gray-500">Output:</div>
+              <pre translate="no" className="notranslate font-mono whitespace-pre-wrap">{c.expected_blob}</pre>
+            </div>
           </div>
         </div>
       ))}
@@ -999,7 +1005,7 @@ function configurePythonEditor(editor) {
 
 function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onReset, readOnly = false }) {
   return (
-    <div translate="no" className="notranslate flex flex-col h-full bg-[#1e1e1e]">
+    <div className="flex flex-col h-full bg-[#1e1e1e]">
       <div className="flex items-center justify-between px-3 py-2 bg-[#252526] border-b border-black/30">
         <select
           value={language}
@@ -1025,7 +1031,7 @@ function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onR
         )}
       </div>
 
-      <div className="flex-1 min-h-0">
+      <div translate="no" className="notranslate flex-1 min-h-0">
         {/* Monaco owns live edits so React updates cannot overwrite newer keystrokes. */}
         <Editor
           defaultValue={initialValue}
@@ -1067,7 +1073,7 @@ function ConsolePanel({ cases, hasHiddenTests, activeCase, setActiveCase, consol
   const totalCount = runResult?.total_count ?? 0;
 
   return (
-    <div translate="no" className="notranslate flex flex-col h-full bg-white border-t border-gray-200">
+    <div className="flex flex-col h-full bg-white border-t border-gray-200">
       <div className="flex items-center justify-between border-b bg-gray-50 px-2">
         <div className="flex">
           <ConsoleTab
@@ -1146,7 +1152,7 @@ function TestcasesView({ cases, hasHiddenTests, activeCase, setActiveCase, curre
                 : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
             }`}
           >
-            Case {i + 1}
+            {`Case ${i + 1}`}
           </button>
         ))}
         {hasHiddenTests && (
@@ -1177,7 +1183,7 @@ function TestResultView({ runResult, running }) {
     return (
       <div key="running" className="flex items-center justify-center py-8 text-gray-500 text-sm gap-2">
         <Sparkles className="w-4 h-4 text-indigo-500 animate-pulse" />
-        AI is evaluating your code against the visible test cases...
+        <span>AI is evaluating your code against the visible test cases...</span>
       </div>
     );
   }
@@ -1191,12 +1197,12 @@ function TestResultView({ runResult, running }) {
   }
   const adj = runResult.score_adjustment;
   return (
-    <div key="result" className="space-y-3">
+    <div key={runResult.denied ? 'denied' : 'result'} className="space-y-3">
       {runResult.source === 'llm' && <AiEvaluationPanel result={runResult} />}
       {runResult.source === 'heuristic' && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
           <p>{runResult.ai_message || 'Gemini detailed evaluation did not complete.'}</p>
-          <p className="mt-1">{runResult.passed_count}/{runResult.total_count} Python tests passed.</p>
+          <p className="mt-1">{`${runResult.passed_count}/${runResult.total_count} Python tests passed.`}</p>
         </div>
       )}
       {runResult.source === 'sandbox' && (
@@ -1208,7 +1214,7 @@ function TestResultView({ runResult, running }) {
         <div className="bg-red-50 border-l-4 border-red-600 p-3 rounded-r">
           <p className="text-sm font-semibold text-red-900 flex items-center gap-2">
             <XCircle className="w-4 h-4" />
-            Submission denied — all test cases must pass.
+            <span>Submission denied — all test cases must pass.</span>
           </p>
           <p className="text-xs text-red-800 mt-1">
             This failed submit was logged and will deduct points from your final score
@@ -1216,9 +1222,7 @@ function TestResultView({ runResult, running }) {
           </p>
           {adj && (
             <p className="text-[11px] text-red-700 mt-1">
-              Current accumulated penalty: {adj.penalty_points} severity points across{' '}
-              {adj.prior_failed_attempts} prior failed{' '}
-              {adj.prior_failed_attempts === 1 ? 'attempt' : 'attempts'}.
+              {`Current accumulated penalty: ${adj.penalty_points} severity points across ${adj.prior_failed_attempts} prior failed ${adj.prior_failed_attempts === 1 ? 'attempt' : 'attempts'}.`}
             </p>
           )}
         </div>
@@ -1253,7 +1257,7 @@ function AiEvaluationPanel({ result }) {
           AI code review
         </h3>
         <span className="rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white">
-          Overall {result.score ?? '—'}/100
+          {`Overall ${result.score ?? '—'}/100`}
         </span>
       </div>
 
@@ -1262,15 +1266,15 @@ function AiEvaluationPanel({ result }) {
           <div key={label} className="rounded-md border border-indigo-100 bg-white p-2">
             <div className="text-[11px] text-gray-500">{label}</div>
             <div className="mt-0.5 text-lg font-bold text-indigo-700">
-              {value ?? '—'}<span className="ml-0.5 text-xs font-normal text-gray-400">/100</span>
+              <span>{value ?? '—'}</span><span className="ml-0.5 text-xs font-normal text-gray-400">/100</span>
             </div>
           </div>
         ))}
       </div>
 
       {result.inferred_big_o && (
-        <div className="rounded-md bg-white px-3 py-2 text-xs text-gray-700">
-          <span className="font-semibold text-gray-500">Estimated time complexity: </span>
+        <div className="rounded-md bg-white px-3 py-2 text-xs text-gray-700 flex flex-wrap items-baseline gap-1">
+          <div className="font-semibold text-gray-500">Estimated time complexity:</div>
           <code translate="no" className="notranslate font-semibold text-indigo-700">{result.inferred_big_o}</code>
         </div>
       )}

@@ -14,7 +14,7 @@ export default function CaseResultsList({ result }) {
         ) : (
           <XCircle className="w-5 h-5" />
         )}
-        {allPassed ? 'All test cases passed' : `${result.passed_count}/${result.total_count} test cases passed`}
+        <span>{allPassed ? 'All test cases passed' : `${result.passed_count}/${result.total_count} test cases passed`}</span>
         {!allPassed && result.status && <span className="font-normal capitalize">({result.status.replaceAll('_', ' ')})</span>}
         {result.source === 'sandbox' && (
           <span className="ml-2 text-[10px] uppercase font-normal text-gray-500">plain run -- no AI commentary</span>
@@ -51,7 +51,7 @@ function CaseResultRow({ c }) {
           ) : (
             <XCircle className="w-4 h-4" />
           )}
-          Case {c.case_index} — {c.passed ? 'Passed' : 'Failed'}
+          <span>{`Case ${c.case_index} — ${c.passed ? 'Passed' : 'Failed'}`}</span>
         </span>
         <span className="flex items-center gap-2">
           {!c.passed && c.severity && <SeverityBadge severity={c.severity} />}

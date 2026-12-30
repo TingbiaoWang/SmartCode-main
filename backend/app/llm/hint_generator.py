@@ -37,6 +37,7 @@ class HintInput(BaseModel):
     sample_cases: list[dict]  # [{name, input_blob, expected_blob}]
     user_code: str
     level: int  # 1-based; >=3 caps to "level 3" content
+    review_mode: bool = False
 
 
 class HintResult(BaseModel):
@@ -110,6 +111,12 @@ def _generate_with_llm(inp: HintInput, level: int) -> HintResult:
     code_display = code if code else "(empty - the student has not typed anything yet)"
     parts.append(f"```python\n{code_display}\n```")
     parts.append(f"\nHint level requested: {level}")
+    if inp.review_mode:
+        parts.append(
+            "The student has already solved this problem. Give a review hint "
+            "about why their solution works or a relevant improvement to explore. "
+            "Do not invent a bug in a correct solution."
+        )
     parts.append("Now produce the JSON hint object.")
     user_text = "\n\n".join(parts)
 

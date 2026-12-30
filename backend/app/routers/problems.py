@@ -1,4 +1,8 @@
+import ast
 import json as _json
+import re
+import tokenize
+from io import StringIO
 from random import Random
 from uuid import uuid4
 
@@ -158,18 +162,6 @@ def _is_solved(db: Session, user_id: int, problem_id: int) -> bool:
         )
     )
     return s == "solved"
-
-
-def _block_if_solved(db: Session, user: User, problem_id: int) -> None:
-    """Reject mutating actions on a problem the user has already solved."""
-    if user.role != "admin" and _is_solved(db, user.user_id, problem_id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "You've already solved this problem. Open your submission in review "
-                "mode to see your code, feedback, and hints — re-attempts aren't allowed."
-            ),
-        )
 
 
 def _skill_names_for_problem(db: Session, problem_id: int) -> list[str]:
@@ -345,17 +337,21 @@ def hint_preview(
 ) -> dict:
     """Cost of the NEXT hint without actually requesting one. Used by the confirm modal."""
     get_active_problem(db, user, problem_id)
+    review_mode = _is_solved(db, user.user_id, problem_id)
     prior_count, prior_capped_cost = _hint_running_totals(db, user.user_id, problem_id)
     next_index = prior_count + 1
     raw_total_after = sum(_hint_cost_for(i + 1) for i in range(next_index))
     new_capped_cost = min(HINT_TOTAL_CAP, raw_total_after)
     return {
         "next_hint_index": next_index,
-        "next_cost_points": max(0, new_capped_cost - prior_capped_cost),
+        "next_cost_points": (
+            0 if review_mode else max(0, new_capped_cost - prior_capped_cost)
+        ),
         "total_hints_used": prior_count,
         "total_cost_so_far": prior_capped_cost,
-        "cap_reached": prior_capped_cost >= HINT_TOTAL_CAP,
+        "cap_reached": not review_mode and prior_capped_cost >= HINT_TOTAL_CAP,
         "total_cap": HINT_TOTAL_CAP,
+        "review_mode": review_mode,
     }
 
 
@@ -367,12 +363,11 @@ def problem_hint(
     db: Session = Depends(get_db),
 ) -> HintOut:
     """
-    Generate a DYNAMIC hint tailored to the student's current code, log it
-    in hint_requests, and return the running cost tally. The cost is applied
-    to the user's final score on the next Submit (see submissions.create_submission).
+    Generate a hint tailored to the student's current code. Before completion,
+    record the hint for scoring; review hints are free.
     """
     problem = get_active_problem(db, user, problem_id)
-    _block_if_solved(db, user, problem_id)
+    review_mode = _is_solved(db, user.user_id, problem_id)
 
     visible_cases = db.scalars(
         select(TestCase)
@@ -396,12 +391,21 @@ def problem_hint(
             sample_cases=sample_cases,
             user_code=payload.code,
             level=payload.level,
+            review_mode=review_mode,
         )
     )
 
     # Price this hint (escalating + capped). Compute marginal cost so the per-hint
     # cost reflects what's actually deductible after the cap kicks in.
     prior_count, prior_capped_cost = _hint_running_totals(db, user.user_id, problem_id)
+    if review_mode or _is_solved(db, user.user_id, problem_id):
+        return HintOut(
+            hint_level=hint.hint_level,
+            hint_text_md=hint.hint_text_md,
+            source=hint.source,
+            total_hints_used=prior_count,
+            total_cost_points=prior_capped_cost,
+        )
     this_index = prior_count + 1
     raw_total_after = sum(_hint_cost_for(i + 1) for i in range(this_index))
     new_capped_cost = min(HINT_TOTAL_CAP, raw_total_after)
@@ -444,7 +448,6 @@ def run_plain(
     "Run Code" before "Submit".
     """
     problem = get_active_problem(db, user, problem_id)
-    _block_if_solved(db, user, problem_id)
 
     visible_cases = db.scalars(
         select(TestCase)
@@ -529,12 +532,10 @@ def run_with_ai(
 ) -> RunResult:
     """
     AI run -- sandbox + LLM commentary (severity, per-case explanations,
-    code-quality scoring). Slower (~3-5 s), persists failed attempts as
-    Submission(kind='run') so their severity points contribute to future
-    Submit penalties. Passing runs are not persisted.
+    code-quality scoring). Failed runs before completion contribute to future
+    Submit penalties. Review runs do not contribute to scoring.
     """
     problem = get_active_problem(db, user, problem_id)
-    _block_if_solved(db, user, problem_id)
     from ..sandbox import get_problem_config
 
     if get_problem_config(problem.slug) is None:
@@ -580,7 +581,7 @@ def run_with_ai(
     result = submission_evaluator.run_submission(eval_input)
 
     all_passed = result.status == "accepted"
-    if not all_passed:
+    if not all_passed and not _is_solved(db, user.user_id, problem_id):
         # Persist failed runs only — their severity points accumulate against
         # the next Submit. Passing runs are not stored (no penalty contribution
         # and the user hasn't yet committed via Submit).
@@ -696,6 +697,34 @@ def my_submissions(
     return out
 
 
+def _review_code(code: str) -> str:
+    """Restore legacy escaped line breaks outside Python string literals."""
+    if "\n" in code or "\\n" not in code:
+        return code
+    try:
+        # Mask the escapes so the tokenizer can locate strings in the stored line.
+        # Spaces preserve character offsets, including escaped newlines in literals.
+        tokens = tokenize.generate_tokens(StringIO(code.replace("\\n", "  ")).readline)
+        protected = [
+            (token.start[1], token.end[1])
+            for token in tokens
+            if token.type in (tokenize.STRING, tokenize.COMMENT)
+            or tokenize.tok_name[token.type].startswith("FSTRING")
+        ]
+        positions = [
+            match.start()
+            for match in re.finditer(r"\\n", code)
+            if not any(start <= match.start() < end for start, end in protected)
+        ]
+        restored = code
+        for position in reversed(positions):
+            restored = restored[:position] + "\n" + restored[position + 2 :]
+        ast.parse(restored)
+        return restored
+    except (SyntaxError, tokenize.TokenError):
+        return code
+
+
 @router.get("/{problem_id}/my-attempt", response_model=MyAttemptOut)
 def my_attempt(
     problem_id: int,
@@ -778,7 +807,7 @@ def my_attempt(
         skills_updated=[],
         next_problem=None,
         grader_source=None,
-        code=accepted.code,
+        code=_review_code(accepted.code),
     )
 
     hints = db.scalars(

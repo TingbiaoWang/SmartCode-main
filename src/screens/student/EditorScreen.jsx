@@ -93,12 +93,12 @@ function ProblemEditor({ id, draftKey }) {
   const [hintLoading, setHintLoading] = useState(false);
   const [hintLevel, setHintLevel] = useState(1);
   const [showHint, setShowHint] = useState(false);
-  // { next_hint_index, next_cost_points, total_hints_used, total_cost_so_far, cap_reached, total_cap }
+  // The preview includes the next hint cost and whether this is a solved review.
   const [hintPreview, setHintPreview] = useState(null);
   const [hintConfirm, setHintConfirm] = useState(false);
 
   // Solved-review state: populated only when the user already solved this problem.
-  // When non-null, EditorScreen renders a read-only review (no Run / Submit / new hints).
+  // Review the accepted code with runs, AI feedback, and hints.
   const [reviewData, setReviewData] = useState(null);
 
   // History of user's Submit attempts for this problem (newest first). Powers
@@ -122,7 +122,7 @@ function ProblemEditor({ id, draftKey }) {
           if (!cancelled) setMySubmissions(list || []);
         }).catch(() => {});
         if (data.user_status === 'solved') {
-          // Solved — fetch the read-only review payload and skip hint preview / starter code.
+          // Solved — load the accepted code instead of the starter or draft.
           const attempt = await problemsApi.myAttempt(id);
           if (!cancelled) {
             setReviewData(attempt);
@@ -130,12 +130,12 @@ function ProblemEditor({ id, draftKey }) {
           }
         } else {
           setEditorInitialValue(readDraft(draftKey, data.starter_code_md || ''));
-          const preview = await problemsApi.hintPreview(id).catch(() => null);
-          if (!cancelled && preview) {
-            setHintPreview(preview);
-            if (preview.total_hints_used) {
-              setHintLevel(Math.min(preview.total_hints_used + 1, 3));
-            }
+        }
+        const preview = await problemsApi.hintPreview(id).catch(() => null);
+        if (!cancelled && preview) {
+          setHintPreview(preview);
+          if (!preview.review_mode && preview.total_hints_used) {
+            setHintLevel(Math.min(preview.total_hints_used + 1, 3));
           }
         }
       } catch (err) {
@@ -192,7 +192,7 @@ function ProblemEditor({ id, draftKey }) {
     }
   };
 
-  // Step 2: user confirms in the modal -> we actually request the LLM hint, paying the cost.
+  // Step 2: user confirms and requests the hint.
   const handleConfirmHint = async () => {
     setHintConfirm(false);
     setHintLoading(true);
@@ -318,51 +318,51 @@ function ProblemEditor({ id, draftKey }) {
           Problem List
         </Link>
         <div className="flex items-center gap-2">
+          {(runError || submitError) && (
+            <span className="text-xs text-red-600 mr-2">{submitError || runError}</span>
+          )}
+          {reviewData && (
+            <span className="flex items-center text-sm font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded">
+              <CheckCircle2 className="w-4 h-4 mr-1.5" />
+              <span>{`Solved — Score ${reviewData.submission.score}/100`}</span>
+            </span>
+          )}
+          <button
+            onClick={() => handleRun('plain')}
+            disabled={running || submitting}
+            title="Run your code through Python with no AI commentary (fast smoke test, free)"
+            className="bg-gray-200 text-gray-800 px-4 py-1.5 rounded font-medium hover:bg-gray-300 transition flex items-center text-sm disabled:opacity-50"
+          >
+            <Play className="w-4 h-4 mr-1.5" />
+            <span>{running ? 'Running...' : 'Run'}</span>
+          </button>
+          <button
+            onClick={() => handleRun('ai')}
+            disabled={running || submitting}
+            title={reviewData
+              ? 'Review your accepted code with AI feedback'
+              : 'Run + ask the AI for severity, code-quality, and per-case feedback (slower, counts toward score)'}
+            className="bg-purple-600 text-white px-4 py-1.5 rounded font-medium hover:bg-purple-700 transition flex items-center text-sm disabled:opacity-50"
+          >
+            <Sparkles className="w-4 h-4 mr-1.5" />
+            <span>{running ? 'AI thinking...' : 'Run with AI'}</span>
+          </button>
           {reviewData ? (
-            <>
-              <span className="flex items-center text-sm font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded">
-                <CheckCircle2 className="w-4 h-4 mr-1.5" />
-                <span>{`Solved — Score ${reviewData.submission.score}/100`}</span>
-              </span>
-              <button
-                onClick={() => navigate('/problems')}
-                className="bg-indigo-600 text-white px-4 py-1.5 rounded font-medium hover:bg-indigo-700 transition text-sm"
-              >
-                Back to problems
-              </button>
-            </>
+            <button
+              onClick={() => navigate('/problems')}
+              className="bg-indigo-600 text-white px-4 py-1.5 rounded font-medium hover:bg-indigo-700 transition text-sm"
+            >
+              Back to problems
+            </button>
           ) : (
-            <>
-              {(runError || submitError) && (
-                <span className="text-xs text-red-600 mr-2">{submitError || runError}</span>
-              )}
-              <button
-                onClick={() => handleRun('plain')}
-                disabled={running || submitting}
-                title="Run your code through Python with no AI commentary (fast smoke test, free)"
-                className="bg-gray-200 text-gray-800 px-4 py-1.5 rounded font-medium hover:bg-gray-300 transition flex items-center text-sm disabled:opacity-50"
-              >
-                <Play className="w-4 h-4 mr-1.5" />
-                <span>{running ? 'Running...' : 'Run'}</span>
-              </button>
-              <button
-                onClick={() => handleRun('ai')}
-                disabled={running || submitting}
-                title="Run + ask the AI for severity, code-quality, and per-case feedback (slower, counts toward score)"
-                className="bg-purple-600 text-white px-4 py-1.5 rounded font-medium hover:bg-purple-700 transition flex items-center text-sm disabled:opacity-50"
-              >
-                <Sparkles className="w-4 h-4 mr-1.5" />
-                <span>{running ? 'AI thinking...' : 'Run with AI'}</span>
-              </button>
-              <button
-                onClick={handleSubmit}
-                disabled={running || submitting}
-                className="bg-green-600 text-white px-4 py-1.5 rounded font-medium hover:bg-green-700 transition flex items-center text-sm disabled:opacity-50"
-              >
-                <Send className="w-4 h-4 mr-1.5" />
-                <span>{submitting ? 'Submitting...' : 'Submit'}</span>
-              </button>
-            </>
+            <button
+              onClick={handleSubmit}
+              disabled={running || submitting}
+              className="bg-green-600 text-white px-4 py-1.5 rounded font-medium hover:bg-green-700 transition flex items-center text-sm disabled:opacity-50"
+            >
+              <Send className="w-4 h-4 mr-1.5" />
+              <span>{submitting ? 'Submitting...' : 'Submit'}</span>
+            </button>
           )}
         </div>
       </div>
@@ -413,6 +413,7 @@ function ProblemEditor({ id, draftKey }) {
                   setConsoleTab={setConsoleTab}
                   runResult={runResult || reviewRunResult}
                   running={running}
+                  reviewMode={!!reviewData}
                 />
               </Panel>
             </PanelGroup>
@@ -447,17 +448,24 @@ function HintConfirmModal({ preview, onCancel, onConfirm }) {
           </div>
           <div className="flex-1">
             <h3 className="text-lg font-bold text-gray-900">
-              Request hint #{preview.next_hint_index}?
+              {preview.review_mode ? 'Request a review hint?' : `Request hint #${preview.next_hint_index}?`}
             </h3>
-            <p className="text-sm text-gray-600 mt-1">
-              This hint will deduct{' '}
-              <span className="font-semibold text-red-600">
-                -{preview.next_cost_points} points
-              </span>{' '}
-              from your final score when you submit. Hints get more expensive as you ask
-              for more (3, 5, 8, ... up to a cap of {preview.total_cap} points per problem).
-            </p>
-            {preview.total_hints_used > 0 && (
+            {preview.review_mode ? (
+              <p className="text-sm text-gray-600 mt-1">
+                The AI will review your accepted code and suggest a useful point to study.
+                This hint is free and your saved score stays the same.
+              </p>
+            ) : (
+              <p className="text-sm text-gray-600 mt-1">
+                This hint will deduct{' '}
+                <span className="font-semibold text-red-600">
+                  -{preview.next_cost_points} points
+                </span>{' '}
+                from your final score when you submit. Hints get more expensive as you ask
+                for more (3, 5, 8, ... up to a cap of {preview.total_cap} points per problem).
+              </p>
+            )}
+            {!preview.review_mode && preview.total_hints_used > 0 && (
               <p className="text-xs text-gray-500 mt-2">
                 Already used {preview.total_hints_used} hint
                 {preview.total_hints_used === 1 ? '' : 's'} — {preview.total_cost_so_far}{' '}
@@ -466,10 +474,12 @@ function HintConfirmModal({ preview, onCancel, onConfirm }) {
                 points.
               </p>
             )}
-            <p className="text-xs text-gray-600 mt-3 italic">
-              The AI will look at your current code and tailor the hint to what
-              you've written so far.
-            </p>
+            {!preview.review_mode && (
+              <p className="text-xs text-gray-600 mt-3 italic">
+                The AI will look at your current code and tailor the hint to what
+                you've written so far.
+              </p>
+            )}
           </div>
         </div>
         <div className="flex justify-end gap-2 mt-5">
@@ -589,54 +599,51 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
         </div>
       )}
 
-      {reviewData ? (
-        <SolvedReviewSections reviewData={reviewData} />
-      ) : (
-        <>
-          {showHint && hint && (
-            <div className="bg-yellow-50 border-l-4 border-yellow-500 p-4 rounded-r">
-              <div className="flex items-start">
-                <Lightbulb className="w-5 h-5 text-yellow-600 mr-2 mt-0.5 flex-shrink-0" />
-                <div>
-                  <h4 className="font-semibold text-yellow-900 flex items-center gap-2">
-                    <span>{hint.hint_level > 0 ? `Hint Level ${hint.hint_level}` : 'Hint'}</span>
-                    {hint.source === 'heuristic' && (
-                      <span className="text-[10px] uppercase tracking-wide font-normal text-yellow-700">
-                        fallback
-                      </span>
-                    )}
-                  </h4>
-                  <p className="text-sm text-yellow-800 mt-1 whitespace-pre-line">{hint.hint_text_md}</p>
-                </div>
-              </div>
+      {reviewData && <SolvedReviewSections reviewData={reviewData} />}
+      {showHint && hint && (
+        <div className="bg-yellow-50 border-l-4 border-yellow-500 p-4 rounded-r">
+          <div className="flex items-start">
+            <Lightbulb className="w-5 h-5 text-yellow-600 mr-2 mt-0.5 flex-shrink-0" />
+            <div>
+              <h4 className="font-semibold text-yellow-900 flex items-center gap-2">
+                <span>{hint.hint_level > 0 ? `Hint Level ${hint.hint_level}` : 'Hint'}</span>
+                {hint.source === 'heuristic' && (
+                  <span className="text-[10px] uppercase tracking-wide font-normal text-yellow-700">
+                    fallback
+                  </span>
+                )}
+              </h4>
+              <p className="text-sm text-yellow-800 mt-1 whitespace-pre-line">{hint.hint_text_md}</p>
             </div>
-          )}
-
-          <div className="flex items-center gap-3 flex-wrap">
-            <button
-              onClick={onRequestHint}
-              disabled={hintLoading || hintPreview?.cap_reached}
-              className="text-indigo-600 hover:text-indigo-700 font-medium text-sm flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Lightbulb className="w-4 h-4" />
-              <span>
-                {hintLoading
-                  ? 'Loading hint...'
-                  : hintPreview?.cap_reached
-                  ? 'Hint cap reached'
-                  : `Request hint${
-                      hintPreview ? ` (-${hintPreview.next_cost_points} pts)` : ''
-                    }`}
-              </span>
-            </button>
-            {hintPreview && hintPreview.total_hints_used > 0 && (
-              <span className="text-xs text-gray-500">
-                {`Used ${hintPreview.total_hints_used} ${hintPreview.total_hints_used === 1 ? 'hint' : 'hints'} so far — total ${hintPreview.total_cost_so_far}/${hintPreview.total_cap} points will be deducted on submit`}
-              </span>
-            )}
           </div>
-        </>
+        </div>
       )}
+
+      <div className="flex items-center gap-3 flex-wrap">
+        <button
+          onClick={onRequestHint}
+          disabled={hintLoading || (!reviewData && hintPreview?.cap_reached)}
+          className="text-indigo-600 hover:text-indigo-700 font-medium text-sm flex items-center gap-1.5 disabled:opacity-50"
+        >
+          <Lightbulb className="w-4 h-4" />
+          <span>
+            {hintLoading
+              ? 'Loading hint...'
+              : reviewData
+              ? 'Request review hint'
+              : hintPreview?.cap_reached
+              ? 'Hint cap reached'
+              : `Request hint${
+                  hintPreview ? ` (-${hintPreview.next_cost_points} pts)` : ''
+                }`}
+          </span>
+        </button>
+        {!reviewData && hintPreview && hintPreview.total_hints_used > 0 && (
+          <span className="text-xs text-gray-500">
+            {`Used ${hintPreview.total_hints_used} ${hintPreview.total_hints_used === 1 ? 'hint' : 'hints'} so far — total ${hintPreview.total_cost_so_far}/${hintPreview.total_cap} points will be deducted on submit`}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
@@ -653,8 +660,8 @@ function SolvedBanner({ reviewData }) {
             You solved this problem on {when} - score {s.score}/100
           </p>
           <p className="text-sm text-green-800 mt-1">
-            This view is read-only. You can no longer Run, Submit, or request new
-            hints. Browse your code on the right and the feedback + hint history below.
+            Review your accepted code with Run, Run with AI, hints, and Solutions.
+            Your submitted code and saved score stay the same.
           </p>
         </div>
       </div>
@@ -1067,7 +1074,7 @@ function CodePanel({ initialValue, onChange, onMount, language, setLanguage, onR
 // ===========================================================================
 // Bottom right: Test cases / Test results panel
 // ===========================================================================
-function ConsolePanel({ cases, hasHiddenTests, activeCase, setActiveCase, consoleTab, setConsoleTab, runResult, running }) {
+function ConsolePanel({ cases, hasHiddenTests, activeCase, setActiveCase, consoleTab, setConsoleTab, runResult, running, reviewMode }) {
   const current = cases[activeCase];
   const passedCount = runResult?.passed_count ?? 0;
   const totalCount = runResult?.total_count ?? 0;
@@ -1112,7 +1119,7 @@ function ConsolePanel({ cases, hasHiddenTests, activeCase, setActiveCase, consol
             current={current}
           />
         ) : (
-          <TestResultView runResult={runResult} running={running} />
+          <TestResultView runResult={runResult} running={running} reviewMode={reviewMode} />
         )}
       </div>
     </div>
@@ -1177,7 +1184,7 @@ function TestcasesView({ cases, hasHiddenTests, activeCase, setActiveCase, curre
   );
 }
 
-function TestResultView({ runResult, running }) {
+function TestResultView({ runResult, running, reviewMode }) {
   if (running) {
     // Replace the loading panel as a unit if browser translation rewrites its text.
     return (
@@ -1227,7 +1234,7 @@ function TestResultView({ runResult, running }) {
           )}
         </div>
       )}
-      {!runResult.denied && runResult.source !== 'sandbox' && !runResult.all_passed && (
+      {!reviewMode && !runResult.denied && runResult.source !== 'sandbox' && !runResult.all_passed && (
         <div className="bg-amber-50 border-l-4 border-amber-500 p-3 rounded-r">
           <p className="text-xs text-amber-900">
             <strong>Heads up:</strong> failed runs are recorded and will reduce your

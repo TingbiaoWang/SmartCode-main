@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Search, AlertCircle, Shield, X, Eye } from 'lucide-react';
+import { Search, AlertCircle, Shield, X, Eye, Plus, Pencil } from 'lucide-react';
 import { adminApi } from '../../api/admin';
+import { useAuth } from '../../context/AuthContext';
 
 export default function AdminUsersScreen() {
+  const { user: currentUser, setUser, logout } = useAuth();
   const [users, setUsers] = useState([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [drilldown, setDrilldown] = useState(null); // user_id being inspected
+  const [accountForm, setAccountForm] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,11 +30,32 @@ export default function AdminUsersScreen() {
       u.email.toLowerCase().includes(query.toLowerCase()),
   );
 
+  async function saveAccount(data) {
+    const editedId = accountForm.user_id;
+    const saved = editedId ? await adminApi.updateUser(editedId, data) : await adminApi.createUser(data);
+    setUsers((previous) => editedId
+      ? previous.map((account) => account.user_id === editedId ? saved : account)
+      : [...previous, saved]);
+    setAccountForm(null);
+    if (editedId === currentUser.user_id) {
+      if (data.password) logout();
+      else setUser((previous) => ({ ...previous, full_name: saved.full_name, email: saved.email }));
+    }
+  }
+
   return (
     <div className="max-w-7xl mx-auto p-6">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-800">Users</h1>
-        <p className="text-gray-600 text-sm">Monitor learner activity and performance.</p>
+      <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-800">Users</h1>
+          <p className="text-gray-600 text-sm">Manage accounts and monitor learner performance.</p>
+        </div>
+        <button
+          onClick={() => setAccountForm({})}
+          className="bg-indigo-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-indigo-700 transition flex items-center"
+        >
+          <Plus className="w-4 h-4 mr-1" /><span>New user</span>
+        </button>
       </div>
 
       {error && (
@@ -60,6 +84,7 @@ export default function AdminUsersScreen() {
               <th className="text-left px-4 py-3">Name</th>
               <th className="text-left px-4 py-3 hidden sm:table-cell">Email</th>
               <th className="text-left px-4 py-3">Role</th>
+              <th className="text-left px-4 py-3">Status</th>
               <th className="text-left px-4 py-3">Solved</th>
               <th className="text-left px-4 py-3">Avg score</th>
               <th className="text-left px-4 py-3 hidden lg:table-cell">Last active</th>
@@ -68,9 +93,9 @@ export default function AdminUsersScreen() {
           </thead>
           <tbody className="divide-y divide-gray-100">
             {loading ? (
-              <tr><td colSpan={7} className="text-center text-gray-500 py-8">Loading...</td></tr>
+              <tr><td colSpan={8} className="text-center text-gray-500 py-8">Loading...</td></tr>
             ) : filtered.length === 0 ? (
-              <tr><td colSpan={7} className="text-center text-gray-500 py-8">No users match your search.</td></tr>
+              <tr><td colSpan={8} className="text-center text-gray-500 py-8">No users match your search.</td></tr>
             ) : (
               filtered.map((u) => (
                 <tr key={u.user_id} className="hover:bg-gray-50">
@@ -85,12 +110,23 @@ export default function AdminUsersScreen() {
                       <span className="text-gray-700 text-xs">student</span>
                     )}
                   </td>
+                  <td className="px-4 py-3">
+                    <span className={`rounded px-2 py-0.5 text-xs ${u.is_active ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-700'}`}>
+                      {u.is_active ? 'Active' : 'Disabled'}
+                    </span>
+                  </td>
                   <td className="px-4 py-3 text-gray-700">{u.solved}</td>
                   <td className="px-4 py-3 font-medium text-gray-800">{u.avg_score}%</td>
                   <td className="px-4 py-3 hidden lg:table-cell text-gray-600">
                     {u.last_login_at ? new Date(u.last_login_at).toLocaleString() : '-'}
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <button
+                      onClick={() => setAccountForm(u)}
+                      className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 text-xs font-medium mr-3"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /><span>Edit</span>
+                    </button>
                     <button
                       onClick={() => setDrilldown(u.user_id)}
                       className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 text-xs font-medium"
@@ -108,6 +144,77 @@ export default function AdminUsersScreen() {
       {drilldown && (
         <UserDrilldown userId={drilldown} onClose={() => setDrilldown(null)} />
       )}
+      {accountForm && (
+        <AccountForm
+          account={accountForm}
+          isSelf={accountForm.user_id === currentUser.user_id}
+          onSave={saveAccount}
+          onClose={() => setAccountForm(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function AccountForm({ account, isSelf, onSave, onClose }) {
+  const editing = Boolean(account.user_id);
+  const [name, setName] = useState(account.full_name || '');
+  const [email, setEmail] = useState(account.email || '');
+  const [role, setRole] = useState(account.role || 'student');
+  const [active, setActive] = useState(account.is_active ?? true);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await onSave({ full_name: name, email, role, ...(editing ? { is_active: active } : {}), ...(password ? { password } : {}) });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const field = 'w-full rounded border border-gray-300 px-3 py-2 text-sm';
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+      <form onSubmit={submit} className="bg-white rounded-xl shadow-lg w-full max-w-md p-6 space-y-4">
+        <div className="flex justify-between items-center">
+          <h2 className="text-lg font-bold text-gray-800">{editing ? 'Edit user' : 'New user'}</h2>
+          <button type="button" disabled={busy} onClick={onClose} title="Close"><X className="w-5 h-5 text-gray-500" /></button>
+        </div>
+        <label className="block text-sm text-gray-700">Full name
+          <input className={field} value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} />
+        </label>
+        <label className="block text-sm text-gray-700">Email
+          <input className={field} value={email} onChange={(event) => setEmail(event.target.value)} required type="email" />
+        </label>
+        <label className="block text-sm text-gray-700">Role
+          <select className={field} value={role} onChange={(event) => setRole(event.target.value)} disabled={isSelf}>
+            <option value="student">Student</option>
+            <option value="admin">Administrator</option>
+          </select>
+        </label>
+        {editing && (
+          <label className="flex gap-2 items-center text-sm text-gray-700">
+            <input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} disabled={isSelf} /> Account active
+          </label>
+        )}
+        <label className="block text-sm text-gray-700">{editing ? 'New password (optional)' : 'Password'}
+          <input className={field} type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required={!editing} minLength={8} />
+        </label>
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" disabled={busy} onClick={onClose} className="px-4 py-2 text-sm text-gray-700">Cancel</button>
+          <button type="submit" disabled={busy} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50">
+            <span>{busy ? 'Saving…' : 'Save'}</span>
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

@@ -25,14 +25,14 @@ LESSONS = (
         "Conditions and loops",
         "if chooses a branch based on a condition. A for loop visits items in a sequence, while a while loop repeats until its condition is false. Use % to test divisibility.",
         "for number in range(1, 7):\n    if number % 2 == 0:\n        print(number)",
-        "numbers",
+        "conditions",
     ),
     Lesson(
         "functions",
         "Functions",
         "Define a reusable function with def. Parameters are inputs, and return passes a result back to the caller. Keep each function focused on one task.",
         "def square(number):\n    return number * number\n\nprint(square(5))  # 25",
-        "numbers",
+        "functions",
     ),
     Lesson(
         "strings",
@@ -60,19 +60,21 @@ LESSONS = (
         "Errors and exceptions",
         "Use try and except to handle expected runtime errors. Catch specific exceptions and keep the protected code small. Invalid input should have a clear, intentional outcome.",
         "def parse_number(text):\n    try:\n        return int(text)\n    except ValueError:\n        return None",
+        "exceptions",
     ),
     Lesson(
         "classes",
         "Classes and objects",
         "A class groups state and behavior. __init__ initializes an instance, and self identifies the current object. Methods can read or update instance attributes.",
         "class Counter:\n    def __init__(self):\n        self.value = 0\n\n    def increment(self):\n        self.value += 1",
+        "classes",
     ),
     Lesson(
         "algorithms",
         "Algorithms and complexity",
         "Describe the steps for solving a problem and consider how they scale. A single pass over n items is O(n); nested loops can be O(n²). Use sets and dictionaries to reduce repeated searches.",
         "def contains_duplicate(items):\n    seen = set()\n    for item in items:\n        if item in seen:\n            return True\n        seen.add(item)\n    return False",
-        "lists",
+        "algorithms",
     ),
 )
 

@@ -19,6 +19,8 @@ CREATE TABLE users (
     email                   VARCHAR(150) NOT NULL UNIQUE,
     password_hash           VARCHAR(255) NOT NULL,
     role                    ENUM('student','admin') NOT NULL DEFAULT 'student',
+    is_active               BOOLEAN NOT NULL DEFAULT TRUE,
+    token_version           INT NOT NULL DEFAULT 0,
     created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login_at           TIMESTAMP NULL DEFAULT NULL,
     diagnostic_completed_at TIMESTAMP NULL DEFAULT NULL

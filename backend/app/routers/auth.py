@@ -17,7 +17,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 def _issue_token(user: User) -> Token:
     return Token(
-        access_token=create_access_token(user_id=user.user_id, role=user.role),
+        access_token=create_access_token(
+            user_id=user.user_id, role=user.role, token_version=user.token_version
+        ),
         user=UserOut.model_validate(user),
     )
 
@@ -80,7 +82,11 @@ def login(
     user = db.scalar(select(User).where(User.email == email))
 
     # Use a single generic error to avoid leaking whether the email exists.
-    if user is None or not verify_password(payload.password, user.password_hash):
+    if (
+        user is None
+        or not user.is_active
+        or not verify_password(payload.password, user.password_hash)
+    ):
         # Audit failed attempt -- counted toward intrusion-detection if added later.
         audit.record(
             db,

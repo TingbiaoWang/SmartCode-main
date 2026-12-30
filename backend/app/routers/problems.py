@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user, require_diagnostic_complete
-from ..exercises import GENERATED_PREFIX, TOPIC_SKILLS, generate_exercise
+from ..exercises import GENERATED_PREFIX, TOPIC_SKILLS, select_personalized_exercise
+from ..learning import learner_profile
 from ..llm import (
     hint_generator,
     interactive_tutor,
@@ -91,7 +92,7 @@ def generate_practice(
             & (UserSkill.user_id == user.user_id),
         )
     ).all()
-    scores = {skill.name: score for skill, score in skill_rows}
+    scores = {skill.name: score or 0 for skill, score in skill_rows}
     topic = payload.topic
     if topic == "auto":
         topic = min(
@@ -107,12 +108,14 @@ def generate_practice(
         )
         difficulty = "easy" if level < 55 else "medium" if level < 80 else "hard"
 
-    exercise = generate_exercise(topic, difficulty, Random())
+    exercise, source, reason = select_personalized_exercise(
+        topic, difficulty, scores, Random()
+    )
     problem = Problem(
         slug=f"{GENERATED_PREFIX}{uuid4().hex}",
         title=exercise.title,
         difficulty=difficulty,
-        source="generated",
+        source=source,
         statement_md=exercise.statement,
         starter_code_md="class Solution:\n    def solve(self, data):\n        # Your code here\n        pass\n",
         is_active=True,
@@ -136,8 +139,8 @@ def generate_practice(
         Recommendation(
             user_id=user.user_id,
             problem_id=problem.problem_id,
-            reason_md="Personalized Python practice.",
-            algo_version="generated-practice",
+            reason_md=reason,
+            algo_version=source,
             is_consumed=True,
         )
     )
@@ -293,6 +296,17 @@ def problem_detail(
         )
         or "not_started"
     )
+    practice_reason = None
+    if problem.slug.startswith(GENERATED_PREFIX):
+        practice_reason = db.scalar(
+            select(Recommendation.reason_md)
+            .where(
+                Recommendation.user_id == user.user_id,
+                Recommendation.problem_id == problem_id,
+            )
+            .order_by(Recommendation.recommendation_id.desc())
+            .limit(1)
+        )
 
     return ProblemDetail(
         problem_id=problem.problem_id,
@@ -305,6 +319,7 @@ def problem_detail(
         constraints_md=problem.constraints_md,
         starter_code_md=problem.starter_code_md,
         cheatsheet_md=problem.cheatsheet_md,
+        practice_reason=practice_reason,
         skills=_skill_names_for_problem(db, problem_id),
         test_cases=[
             TestCaseOut(
@@ -963,6 +978,7 @@ def ai_tutor_turn(
         sample_output=sample.expected_blob if sample else None,
         history=history,
         student_message=payload.student_message,
+        learner_profile=learner_profile(db, user.user_id),
     )
     turn = interactive_tutor.teach(inp)
     return TutorTurnResponse(

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { courseApi } from '../../api/course';
 import TutorMarkdown from '../../components/TutorMarkdown';
 
 export default function CourseScreen() {
   const [lessons, setLessons] = useState([]);
-  const [lessonId, setLessonId] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const lessonId = searchParams.get('lesson') || '';
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(true);
@@ -54,7 +55,7 @@ export default function CourseScreen() {
           <select
             id="course-lesson"
             value={lessonId}
-            onChange={(event) => setLessonId(event.target.value)}
+            onChange={(event) => setSearchParams(event.target.value ? { lesson: event.target.value } : {})}
             className="w-full rounded border border-gray-300 px-3 py-2 text-sm"
           >
             <option value="">{loading ? 'Loading topics…' : 'Select a topic'}</option>

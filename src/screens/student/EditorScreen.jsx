@@ -557,6 +557,9 @@ function DescriptionTab({ problem, showHint, hint, hintLoading, onRequestHint, h
         )}
       </div>
 
+      {problem.practice_reason && (
+        <p className="text-sm text-indigo-700 bg-indigo-50 rounded p-3">{problem.practice_reason}</p>
+      )}
       <p className="text-gray-800 whitespace-pre-line leading-relaxed">{problem.statement_md}</p>
 
       {sampleCases.map((c, i) => (

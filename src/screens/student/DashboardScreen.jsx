@@ -21,6 +21,8 @@ export default function DashboardScreen() {
   const [skills, setSkills] = useState([]);
   const [selectedSkill, setSelectedSkill] = useState(null);
   const [history, setHistory] = useState([]);
+  const [insights, setInsights] = useState(null);
+  const [insightsError, setInsightsError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -35,6 +37,9 @@ export default function DashboardScreen() {
       })
       .catch((err) => !cancelled && setError(err.message))
       .finally(() => !cancelled && setLoading(false));
+    skillsApi.insights()
+      .then((data) => { if (!cancelled) setInsights(data); })
+      .catch((err) => { if (!cancelled) setInsightsError(err.message); });
     return () => {
       cancelled = true;
     };
@@ -82,6 +87,45 @@ export default function DashboardScreen() {
           <AlertCircle className="w-4 h-4 mr-2 flex-shrink-0" />
           {error}
         </div>
+      )}
+
+      {insightsError && <p role="alert" className="mb-4 text-sm text-red-700">{insightsError}</p>}
+      {insights && (
+        <section className="grid gap-4 md:grid-cols-2 mb-6">
+          <div className="bg-white rounded-xl shadow-md p-4">
+            <h2 className="text-lg font-bold text-gray-800 mb-2">Learning assessment</h2>
+            <p className="text-sm text-gray-600 mb-2">{`Recent recorded attempts: ${insights.recent_attempts}`}</p>
+            <div className="grid grid-cols-2 gap-2 text-sm mb-3">
+              {insights.mistakes.map((mistake) => (
+                <div key={mistake.error_type} className="flex justify-between bg-gray-50 rounded p-2">
+                  <span>{ERROR_LABELS[mistake.error_type]}</span>
+                  <span>{mistake.count}</span>
+                </div>
+              ))}
+            </div>
+            <p className="text-sm text-gray-700">Skills to strengthen</p>
+            <ul className="flex gap-2 flex-wrap mt-2">
+              {insights.weak_skills.map((skill) => (
+                <li key={skill.skill_id} className="bg-indigo-50 text-indigo-700 rounded px-2 py-1 text-xs">
+                  <span>{`${skill.name} (${skill.score}%)`}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="bg-white rounded-xl shadow-md p-4">
+            <h2 className="text-lg font-bold text-gray-800 mb-2">Recommended lessons</h2>
+            <ul className="space-y-2">
+              {insights.recommended_lessons.map((lesson) => (
+                <li key={lesson.lesson_id} className="border-b border-gray-100 pb-2">
+                  <Link to={`/course?lesson=${lesson.lesson_id}`} className="font-medium text-sm text-indigo-700 hover:underline">
+                    {lesson.title}
+                  </Link>
+                  <p className="text-xs text-gray-600 mt-1">{lesson.reason}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -156,6 +200,13 @@ export default function DashboardScreen() {
     </div>
   );
 }
+
+const ERROR_LABELS = {
+  compile_error: 'Syntax errors',
+  runtime_error: 'Runtime errors',
+  wrong_answer: 'Wrong answers',
+  time_limit: 'Time limits',
+};
 
 function formatDay(iso) {
   // "2026-04-13" -> "Apr 13"

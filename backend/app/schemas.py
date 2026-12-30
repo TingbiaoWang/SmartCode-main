@@ -128,6 +128,24 @@ class SkillHistoryPoint(BaseModel):
     score: int
 
 
+class LearningMistake(BaseModel):
+    error_type: Literal["compile_error", "runtime_error", "wrong_answer", "time_limit"]
+    count: int
+
+
+class RecommendedLesson(BaseModel):
+    lesson_id: str
+    title: str
+    reason: str
+
+
+class LearningInsights(BaseModel):
+    weak_skills: list[UserSkillOut]
+    recent_attempts: int
+    mistakes: list[LearningMistake]
+    recommended_lessons: list[RecommendedLesson]
+
+
 # ---------------------------------------------------------------------------
 # Problems
 # ---------------------------------------------------------------------------
@@ -164,6 +182,7 @@ class ProblemDetail(BaseModel):
     constraints_md: Optional[str] = None
     starter_code_md: Optional[str] = None
     cheatsheet_md: Optional[str] = None  # per-problem Python syntax reference
+    practice_reason: Optional[str] = None
     skills: list[str]
     test_cases: list[TestCaseOut]  # visible cases only (sample + public)
     has_hidden_tests: bool
@@ -242,7 +261,18 @@ class CourseAnswer(BaseModel):
 
 
 class ExerciseGenerateRequest(BaseModel):
-    topic: Literal["auto", "numbers", "strings", "lists", "dictionaries"] = "auto"
+    topic: Literal[
+        "auto",
+        "numbers",
+        "strings",
+        "lists",
+        "dictionaries",
+        "conditions",
+        "functions",
+        "exceptions",
+        "classes",
+        "algorithms",
+    ] = "auto"
     difficulty: Literal["auto", "easy", "medium", "hard"] = "auto"
 
 
@@ -498,6 +528,7 @@ class AdminUserRow(BaseModel):
     full_name: str
     email: EmailStr
     role: Literal["student", "admin"]
+    is_active: bool = True
     solved: int
     avg_score: int
     last_login_at: Optional[datetime] = None
@@ -527,6 +558,31 @@ class AdminUserCreate(BaseModel):
     @classmethod
     def _check_password(cls, v: str) -> str:
         return _validate_strong_password(v)
+
+    @field_validator("full_name")
+    @classmethod
+    def _check_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter a name.")
+        return value.strip()
+
+
+class AdminUserUpdate(BaseModel):
+    full_name: str = Field(min_length=1, max_length=100)
+    email: EmailStr
+    role: Literal["student", "admin"]
+    is_active: bool
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def _check_name(cls, value: str) -> str:
+        return AdminUserCreate._check_name(value)
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_strong_password(value) if value is not None else None
 
 
 class AdminProblemUpsert(BaseModel):

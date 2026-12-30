@@ -3,9 +3,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import get_current_user, require_diagnostic_complete
-from ..models import Skill, User, UserSkill, UserSkillHistory
-from ..schemas import SkillHistoryPoint, SkillOut, UserSkillOut
+from ..deps import require_diagnostic_complete
+from ..learning import learning_insights, skill_scores
+from ..models import Skill, User, UserSkillHistory
+from ..schemas import LearningInsights, SkillHistoryPoint, SkillOut, UserSkillOut
 
 router = APIRouter(prefix="/me", tags=["skills"])
 
@@ -16,20 +17,14 @@ def my_skills(
     db: Session = Depends(get_db),
 ) -> list[UserSkillOut]:
     """Current user's score per skill, in display order. Includes skills with no row yet (score=0)."""
-    rows = db.execute(
-        select(Skill.skill_id, Skill.name, UserSkill.score)
-        .join(
-            UserSkill,
-            (UserSkill.skill_id == Skill.skill_id)
-            & (UserSkill.user_id == user.user_id),
-            isouter=True,
-        )
-        .order_by(Skill.display_order)
-    ).all()
-    return [
-        UserSkillOut(skill_id=sid, name=name, score=score or 0)
-        for sid, name, score in rows
-    ]
+    return skill_scores(db, user.user_id)
+
+
+@router.get("/learning-insights", response_model=LearningInsights)
+def my_learning_insights(
+    user: User = Depends(require_diagnostic_complete), db: Session = Depends(get_db)
+) -> LearningInsights:
+    return learning_insights(db, user.user_id)
 
 
 @router.get("/skills/history", response_model=list[SkillHistoryPoint])

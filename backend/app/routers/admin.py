@@ -1,9 +1,11 @@
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import case, func, select
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .. import audit
 from ..database import get_db
 from ..deps import require_admin
 from ..models import (
@@ -29,6 +31,7 @@ from ..schemas import (
     AdminUserCreate,
     AdminUserDetail,
     AdminUserRow,
+    AdminUserUpdate,
     MySubmissionListItem,
     UserSkillOut,
 )
@@ -83,6 +86,10 @@ def admin_stats(db: Session = Depends(get_db)) -> AdminStats:
 
 @router.get("/users", response_model=list[AdminUserRow])
 def admin_users(db: Session = Depends(get_db)) -> list[AdminUserRow]:
+    return _user_rows(db)
+
+
+def _user_rows(db: Session, user_id: int | None = None) -> list[AdminUserRow]:
     solved_sum = func.sum(case((ProblemStatus.status == "solved", 1), else_=0))
     avg_score = func.coalesce(
         func.round(
@@ -94,12 +101,13 @@ def admin_users(db: Session = Depends(get_db)) -> list[AdminUserRow]:
         ),
         0,
     )
-    rows = db.execute(
+    query = (
         select(
             User.user_id,
             User.full_name,
             User.email,
             User.role,
+            User.is_active,
             solved_sum.label("solved"),
             avg_score.label("avg_score"),
             User.last_login_at,
@@ -111,17 +119,22 @@ def admin_users(db: Session = Depends(get_db)) -> list[AdminUserRow]:
             User.full_name,
             User.email,
             User.role,
+            User.is_active,
             User.last_login_at,
             User.created_at,
         )
         .order_by(User.role.desc(), User.user_id)
-    ).all()
+    )
+    if user_id is not None:
+        query = query.where(User.user_id == user_id)
+    rows = db.execute(query).all()
     return [
         AdminUserRow(
             user_id=r.user_id,
             full_name=r.full_name,
             email=r.email,
             role=r.role,
+            is_active=r.is_active,
             solved=int(r.solved or 0),
             avg_score=int(r.avg_score or 0),
             last_login_at=r.last_login_at,
@@ -133,7 +146,10 @@ def admin_users(db: Session = Depends(get_db)) -> list[AdminUserRow]:
 
 @router.post("/users", response_model=AdminUserRow, status_code=status.HTTP_201_CREATED)
 def admin_create_user(
-    payload: AdminUserCreate, db: Session = Depends(get_db)
+    payload: AdminUserCreate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ) -> AdminUserRow:
     """
     Admin-only user creation. Use this in prod where public /register is
@@ -153,18 +169,109 @@ def admin_create_user(
         role=payload.role,
     )
     db.add(user)
-    db.commit()
-    db.refresh(user)
-    return AdminUserRow(
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        )
+    audit.record(
+        db,
         user_id=user.user_id,
-        full_name=user.full_name,
-        email=user.email,
-        role=user.role,
-        solved=0,
-        avg_score=0,
-        last_login_at=user.last_login_at,
-        created_at=user.created_at,
+        event_type="admin.user.created",
+        target_kind="user",
+        target_id=str(user.user_id),
+        detail=f"Created by administrator {admin.user_id}",
+        request=request,
     )
+    db.commit()
+    return _user_rows(db, user.user_id)[0]
+
+
+@router.put("/users/{user_id}", response_model=AdminUserRow)
+def admin_update_user(
+    user_id: int,
+    payload: AdminUserUpdate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserRow:
+    # Serialize account changes so administrators cannot disable one another concurrently.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(
+            update(User)
+            .where(User.user_id == admin.user_id)
+            .values(user_id=User.user_id)
+        )
+    else:
+        db.execute(
+            select(User.user_id)
+            .where(User.role == "admin")
+            .order_by(User.user_id)
+            .with_for_update()
+        )
+    db.refresh(admin, with_for_update=True)
+    if not admin.is_active or admin.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    user = db.scalar(
+        select(User)
+        .where(User.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.user_id == admin.user_id and (
+        not payload.is_active or payload.role != "admin"
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot disable your own administrator account or change its role.",
+        )
+
+    email = payload.email.lower().strip()
+    if (
+        db.scalar(
+            select(User.user_id).where(User.email == email, User.user_id != user_id)
+        )
+        is not None
+    ):
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        )
+
+    invalidate_session = (
+        user.role != payload.role
+        or user.is_active != payload.is_active
+        or payload.password is not None
+    )
+    user.full_name = payload.full_name
+    user.email = email
+    user.role = payload.role
+    user.is_active = payload.is_active
+    if payload.password is not None:
+        user.password_hash = hash_password(payload.password)
+    if invalidate_session:
+        user.token_version += 1
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        )
+    audit.record(
+        db,
+        user_id=user_id,
+        event_type="admin.user.updated",
+        target_kind="user",
+        target_id=str(user_id),
+        detail=f"Updated by administrator {admin.user_id}; active={user.is_active}; role={user.role}; password_reset={payload.password is not None}",
+        request=request,
+    )
+    db.commit()
+    return _user_rows(db, user_id)[0]
 
 
 # ---------------------------- Problems CRUD --------------------------------
@@ -285,50 +392,7 @@ def admin_user_detail(user_id: int, db: Session = Depends(get_db)) -> AdminUserD
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # Roster row (with solved + avg_score)
-    solved_sum = func.sum(case((ProblemStatus.status == "solved", 1), else_=0))
-    avg_score = func.coalesce(
-        func.round(
-            func.avg(
-                case(
-                    (ProblemStatus.best_score > 0, ProblemStatus.best_score), else_=None
-                )
-            )
-        ),
-        0,
-    )
-    summary_row = db.execute(
-        select(
-            User.user_id,
-            User.full_name,
-            User.email,
-            User.role,
-            solved_sum.label("solved"),
-            avg_score.label("avg_score"),
-            User.last_login_at,
-            User.created_at,
-        )
-        .join(ProblemStatus, ProblemStatus.user_id == User.user_id, isouter=True)
-        .where(User.user_id == user_id)
-        .group_by(
-            User.user_id,
-            User.full_name,
-            User.email,
-            User.role,
-            User.last_login_at,
-            User.created_at,
-        )
-    ).first()
-    user_row = AdminUserRow(
-        user_id=summary_row.user_id,
-        full_name=summary_row.full_name,
-        email=summary_row.email,
-        role=summary_row.role,
-        solved=int(summary_row.solved or 0),
-        avg_score=int(summary_row.avg_score or 0),
-        last_login_at=summary_row.last_login_at,
-        created_at=summary_row.created_at,
-    )
+    user_row = _user_rows(db, user_id)[0]
 
     # Per-skill scores
     skill_rows = db.execute(

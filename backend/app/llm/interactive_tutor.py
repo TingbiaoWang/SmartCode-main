@@ -14,6 +14,7 @@ and replays it on every turn. The LLM decides whether to advance
 from __future__ import annotations
 
 import logging
+import json
 from typing import Literal, Optional
 
 from pydantic import BaseModel
@@ -38,6 +39,7 @@ class TutorInput(BaseModel):
     sample_output: Optional[str] = None
     history: list[TutorMessage] = []
     student_message: Optional[str] = None  # None on the very first turn
+    learner_profile: dict | None = None
 
 
 class TutorTurn(BaseModel):
@@ -63,6 +65,7 @@ You have a plan of {_TOTAL_STEPS} steps:
 
 PER-TURN RULES (very important):
 - Keep each turn SHORT: 2-4 sentences of teaching + ONE check question. Never lecture.
+- Match the explanation and examples to the student's learner profile, especially their weak skills.
 - After the student answers, evaluate gently:
   * Right or close: brief affirmation ("Exactly." / "Right idea -- ...") then advance step_index by 1.
   * Partially right: name what they got, fill in the missing piece briefly, ask a follow-up that focuses on the gap. Keep step_index the same.
@@ -195,6 +198,7 @@ def _build_user_prompt(payload: TutorInput) -> str:
 
     return (
         f"PROBLEM: {payload.problem_title} ({payload.difficulty})\n\n"
+        f"LEARNER PROFILE: {json.dumps(payload.learner_profile or {})}\n\n"
         f"STATEMENT:\n{payload.statement_md}\n\n"
         f"CONSTRAINTS:\n{payload.constraints_md or '(none provided)'}"
         f"{sample_block}\n"

@@ -195,6 +195,11 @@ const PRACTICE_TOPICS = {
   strings: 'Strings',
   lists: 'Lists',
   dictionaries: 'Dictionaries and sets',
+  conditions: 'Conditions and loops',
+  functions: 'Functions',
+  exceptions: 'Errors and exceptions',
+  classes: 'Classes and objects',
+  algorithms: 'Algorithms and complexity',
 };
 
 function GeneratePractice({ initialTopic }) {

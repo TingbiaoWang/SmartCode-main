@@ -2,9 +2,12 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
 
 from ..course_content import LESSONS, LESSONS_BY_ID
+from ..database import get_db
 from ..deps import require_diagnostic_complete
+from ..learning import learner_profile
 from ..llm import client as llm_client
 from ..models import User
 from ..schemas import CourseAnswer, CourseLessonOut, CourseQuestion
@@ -20,7 +23,9 @@ def lessons(user: User = Depends(require_diagnostic_complete)):
 
 @router.post("/ask", response_model=CourseAnswer)
 def ask_question(
-    payload: CourseQuestion, user: User = Depends(require_diagnostic_complete)
+    payload: CourseQuestion,
+    user: User = Depends(require_diagnostic_complete),
+    db: Session = Depends(get_db),
 ) -> CourseAnswer:
     question = payload.question.strip()
     if not question:
@@ -36,7 +41,10 @@ def ask_question(
                 system=(
                     "You are a Python course tutor. Answer questions about Python and programming "
                     "in the student's language. Explain concepts clearly, show a short accurate example "
-                    "when useful, and ask a follow-up question to check understanding. If the request is "
+                    "when useful. Use the actual learner profile: beginners need simple language and examples, "
+                    "advanced learners can handle more depth. Pay special attention to weak skills. "
+                    "For complex topics teach one manageable step at a time and check understanding; "
+                    "if the student is confused or mistaken, re-explain before advancing. For a separate new question, answer it directly. If the request is "
                     "outside the course, gently guide it back. Return JSON with one string field 'answer'."
                 ),
                 user=json.dumps(
@@ -44,6 +52,7 @@ def ask_question(
                         "question": question,
                         "lesson": lesson.title if lesson else None,
                         "lesson_notes": lesson.explanation if lesson else None,
+                        "learner_profile": learner_profile(db, user.user_id),
                         "history": [
                             message.model_dump() for message in payload.history
                         ],

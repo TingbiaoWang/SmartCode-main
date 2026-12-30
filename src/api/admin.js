@@ -21,4 +21,5 @@ export const adminApi = {
   deleteTestCase:  (tcId)                => api.delete(`/api/admin/test-cases/${tcId}`),
 
   createUser:    (data)                  => api.post('/api/admin/users', data),
+  updateUser:    (id, data)              => api.put(`/api/admin/users/${id}`, data),
 };

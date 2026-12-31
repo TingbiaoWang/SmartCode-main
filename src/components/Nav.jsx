@@ -46,6 +46,7 @@ export default function Nav() {
             <NavTab to="/admin/skills" label="Skills" />
             <NavTab to="/admin/assessments" label="Assessments" />
             <NavTab to="/admin/users" label="Users" />
+            <NavTab to="/admin/ai-providers" label="AI Providers" />
           </div>
         )}
 

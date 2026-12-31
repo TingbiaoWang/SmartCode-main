@@ -34,7 +34,7 @@ def ask_question(
     if payload.lesson_id and lesson is None:
         raise HTTPException(status_code=404, detail="Course topic not found.")
 
-    failure = "Gemini is not configured. Set GOOGLE_API_KEY to enable AI questions."
+    failure = "AI is not configured. Ask an administrator to configure an AI provider."
     if llm_client.is_available():
         try:
             response = llm_client.call_json(
@@ -64,12 +64,12 @@ def ask_question(
             answer = response.get("answer")
             if isinstance(answer, str) and answer.strip():
                 return CourseAnswer(answer=answer.strip(), source="llm")
-            failure = "Gemini returned an empty answer. Try again."
+            failure = "The AI provider returned an empty answer. Try again."
         except llm_client.LLMError as exc:
             failure = str(exc)
         except Exception:
             log.warning("Course tutor unavailable.")
-            failure = "Gemini could not answer this question. Try again."
+            failure = "The AI provider could not answer this question. Try again."
 
     if lesson:
         answer = f"{failure}\n\nCourse note:\n\n{lesson.explanation}\n\n```python\n{lesson.example}\n```"

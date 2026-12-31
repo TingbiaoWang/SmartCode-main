@@ -18,6 +18,7 @@ import AdminProblemsScreen from './screens/admin/AdminProblemsScreen';
 import AdminSkillsScreen from './screens/admin/AdminSkillsScreen';
 import AdminAssessmentsScreen from './screens/admin/AdminAssessmentsScreen';
 import AdminUsersScreen from './screens/admin/AdminUsersScreen';
+import AdminAIProvidersScreen from './screens/admin/AdminAIProvidersScreen';
 
 const EditorScreen = lazy(() => import('./screens/student/EditorScreen'));
 
@@ -91,6 +92,7 @@ export default function App() {
             <Route path="/admin/skills" element={<AdminSkillsScreen />} />
             <Route path="/admin/assessments" element={<AdminAssessmentsScreen />} />
             <Route path="/admin/users" element={<AdminUsersScreen />} />
+            <Route path="/admin/ai-providers" element={<AdminAIProvidersScreen />} />
           </Route>
 
           <Route path="*" element={<RootRedirect />} />

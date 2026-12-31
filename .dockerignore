@@ -1,0 +1,8 @@
+.git
+node_modules
+dist
+.env
+backend/.env
+backend/.ai-providers.json
+backend/.ai-providers-*.tmp
+backend/.venv

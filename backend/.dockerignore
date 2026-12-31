@@ -1,0 +1,5 @@
+.env
+.ai-providers.json
+.ai-providers-*.tmp
+.venv
+__pycache__

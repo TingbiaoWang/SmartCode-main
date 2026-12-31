@@ -22,4 +22,10 @@ export const adminApi = {
 
   createUser:    (data)                  => api.post('/api/admin/users', data),
   updateUser:    (id, data)              => api.put(`/api/admin/users/${id}`, data),
+  aiProviders:   ()                      => api.get('/api/admin/ai-providers'),
+  saveAIProvider: (data)                 => api.post('/api/admin/ai-providers', data),
+  activateAIProvider: (id)               => api.post(`/api/admin/ai-providers/${id}/activate`),
+  deleteAIProvider: (id)                 => api.delete(`/api/admin/ai-providers/${id}`),
+  aiModels:      (data)                  => api.post('/api/admin/ai-providers/models', data),
+  testAIProvider: (data)                 => api.post('/api/admin/ai-providers/test', data),
 };

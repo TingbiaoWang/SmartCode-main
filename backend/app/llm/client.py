@@ -1,14 +1,4 @@
-"""
-Thin wrapper around the Google Gemini SDK.
-
-Design goals:
-  - One place that knows how to talk to Gemini.
-  - If `GOOGLE_API_KEY` is not configured, `is_available()` returns False and
-    every other function refuses to call out. Callers then use a heuristic fallback.
-  - Built-in JSON-extraction helper for prompts that ask Gemini to respond as JSON.
-  - All SDK / network errors are caught and surfaced as `LLMError` so callers
-    can degrade gracefully without leaking SDK internals.
-"""
+"""Common JSON and streaming interface for the active AI provider."""
 
 from __future__ import annotations
 
@@ -23,6 +13,7 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from ..config import settings
+from .providers import GEMINI_URL, Provider, active_provider
 
 log = logging.getLogger("ai_tutor.llm")
 
@@ -32,53 +23,59 @@ class LLMError(RuntimeError):
 
 
 def _request_error(exc: Exception) -> LLMError:
-    if isinstance(exc, genai_errors.APIError):
+    if isinstance(exc, (genai_errors.APIError, httpx.HTTPStatusError)):
+        code = (
+            exc.code
+            if isinstance(exc, genai_errors.APIError)
+            else exc.response.status_code
+        )
+        detail = exc.message if isinstance(exc, genai_errors.APIError) else ""
         messages = {
-            400: "Gemini rejected the model or request configuration. Check LLM_MODEL.",
-            401: "Gemini authentication failed. Check GOOGLE_API_KEY.",
-            403: "Gemini access was denied. Check the API key and project permissions.",
-            404: "The configured Gemini model is unavailable. Check LLM_MODEL.",
-            429: "Gemini rate limit or quota reached. Try again later.",
+            400: "The AI provider rejected the model or request configuration.",
+            401: "AI authentication failed. Check the API key.",
+            403: "AI access was denied. Check the API key and permissions.",
+            404: "The AI endpoint or model is unavailable. Check the API URL and model.",
+            429: "AI rate limit or quota reached. Try again later.",
         }
-        message = messages.get(exc.code, "Gemini service is temporarily unavailable.")
+        message = messages.get(code, "The AI service is temporarily unavailable.")
+        if code == 400 and "location is not supported" in (detail or "").lower():
+            message = "Gemini API is unavailable in the server's network region."
     elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
-        message = "Gemini request timed out. Try again or check your network."
+        message = "AI request timed out. Try again or check your network."
     elif isinstance(exc, (httpx.TransportError, OSError)):
-        message = "Could not connect to Gemini. Check your internet connection."
+        message = "Could not connect to the AI provider. Check the API URL and network."
     else:
-        message = "Gemini could not complete the request. Try again."
+        message = "The AI provider could not complete the request. Try again."
     log.warning("%s (%s)", message, type(exc).__name__)
     return LLMError(message)
 
 
-_client: genai.Client | None = None
-
-
-def _get_client() -> genai.Client:
-    global _client
-    if _client is None:
-        if not settings.llm_enabled:
-            raise LLMError("GOOGLE_API_KEY is not set; LLM features are disabled.")
-        _client = genai.Client(
-            api_key=settings.google_api_key,
-            http_options=genai_types.HttpOptions(
-                timeout=settings.llm_timeout_seconds * 1000,
-                retry_options=genai_types.HttpRetryOptions(
-                    attempts=settings.llm_retry_attempts,
-                    http_status_codes=[429, 500, 502, 503, 504],
-                ),
+def _gemini_client(provider: Provider) -> genai.Client:
+    if not provider.api_key:
+        raise LLMError("Enter a Gemini API key.")
+    return genai.Client(
+        api_key=provider.api_key,
+        http_options=genai_types.HttpOptions(
+            base_url=provider.base_url if provider.base_url != GEMINI_URL else None,
+            timeout=settings.llm_timeout_seconds * 1000,
+            retry_options=genai_types.HttpRetryOptions(
+                attempts=settings.llm_retry_attempts,
+                http_status_codes=[429, 500, 502, 503, 504],
             ),
-        )
-    return _client
+        ),
+    )
 
 
 def is_available() -> bool:
-    """Cheap check used by callers to decide whether to even try the LLM path."""
-    return settings.llm_enabled
+    try:
+        return active_provider().enabled
+    except (OSError, ValueError, StopIteration):
+        log.warning("Could not read AI provider configuration.")
+        return False
 
 
-def _thinking_config() -> genai_types.ThinkingConfig | None:
-    model = settings.llm_model.lower()
+def _thinking_config(model: str | None = None) -> genai_types.ThinkingConfig | None:
+    model = (model or settings.llm_model).lower()
     if model.startswith("gemini-2.5-flash"):
         return genai_types.ThinkingConfig(thinking_budget=0)
     if model.startswith("gemini-3") and "flash" in model:
@@ -86,8 +83,121 @@ def _thinking_config() -> genai_types.ThinkingConfig | None:
     return None
 
 
+def _openai_client(provider: Provider) -> httpx.Client:
+    headers = (
+        {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
+    )
+    return httpx.Client(
+        headers=headers, timeout=settings.llm_timeout_seconds, follow_redirects=False
+    )
+
+
+def _openai_body(
+    provider: Provider,
+    system: str,
+    user: str,
+    max_tokens: int | None,
+    stream: bool = False,
+) -> dict:
+    return {
+        "model": provider.model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "max_tokens": max_tokens or settings.llm_max_tokens,
+        "stream": stream,
+    }
+
+
+def _use_completion_tokens(response: httpx.Response, body: dict) -> bool:
+    # Some providers require the newer token-limit parameter.
+    if (
+        response.status_code == 400
+        and "max_tokens" in response.text
+        and "max_completion_tokens" in response.text
+    ):
+        body["max_completion_tokens"] = body.pop("max_tokens")
+        return True
+    return False
+
+
+def _openai_json(
+    provider: Provider, system: str, user: str, max_tokens: int | None
+) -> str:
+    body = _openai_body(
+        provider, system + "\nReturn only a valid JSON object.", user, max_tokens
+    )
+    url = provider.base_url + "/chat/completions"
+    with _openai_client(provider) as client:
+        response = client.post(url, json=body)
+        if _use_completion_tokens(response, body):
+            response = client.post(url, json=body)
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"] or ""
+
+
+def _openai_stream(
+    provider: Provider, system: str, user: str, max_tokens: int | None
+) -> Iterator[str]:
+    body = _openai_body(provider, system, user, max_tokens, stream=True)
+    url = provider.base_url + "/chat/completions"
+    with _openai_client(provider) as client:
+        for attempt in range(2):
+            with client.stream("POST", url, json=body) as response:
+                if response.status_code == 400 and attempt == 0:
+                    response.read()
+                    if _use_completion_tokens(response, body):
+                        continue
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        return
+                    event = json.loads(data)
+                    if event.get("error"):
+                        raise LLMError("The AI provider interrupted the response.")
+                    for choice in event.get("choices", []):
+                        content = choice.get("delta", {}).get("content")
+                        if content:
+                            yield content
+                return
+
+
+def list_models(provider: Provider) -> list[str]:
+    try:
+        if provider.protocol == "gemini":
+            with _gemini_client(provider) as client:
+                names = [
+                    model.name.removeprefix("models/")
+                    for model in client.models.list()
+                    if model.name
+                    and "generateContent" in (model.supported_actions or [])
+                ]
+        else:
+            with _openai_client(provider) as client:
+                response = client.get(provider.base_url + "/models")
+                response.raise_for_status()
+                names = [
+                    model["id"]
+                    for model in response.json()["data"]
+                    if isinstance(model.get("id"), str)
+                ]
+        return sorted(set(names))
+    except LLMError:
+        raise
+    except Exception as exc:
+        raise _request_error(exc) from exc
+
+
 def call_json(
-    *, system: str, user: str, max_tokens: int | None = None
+    *,
+    system: str,
+    user: str,
+    max_tokens: int | None = None,
+    provider: Provider | None = None,
 ) -> dict[str, Any]:
     """Send a prompt and return parsed JSON.
 
@@ -95,33 +205,36 @@ def call_json(
     the API. If the response still isn't valid JSON for some reason, we walk
     the text looking for a balanced object.
     """
-    if not is_available():
-        raise LLMError("LLM not configured.")
-
-    config = genai_types.GenerateContentConfig(
-        system_instruction=system,
-        response_mime_type="application/json",
-        max_output_tokens=max_tokens or settings.llm_max_tokens,
-        temperature=0.4,
-        thinking_config=_thinking_config(),
-    )
-
     try:
-        response = _get_client().models.generate_content(
-            model=settings.llm_model,
-            contents=user,
-            config=config,
-        )
+        provider = provider or active_provider()
+        if not provider.enabled:
+            raise LLMError(
+                "AI is not configured. Select a model and enter its API key if required."
+            )
+        if provider.protocol == "openai":
+            text = _openai_json(provider, system, user, max_tokens)
+        else:
+            config = genai_types.GenerateContentConfig(
+                system_instruction=system,
+                response_mime_type="application/json",
+                max_output_tokens=max_tokens or settings.llm_max_tokens,
+                temperature=0.4,
+                thinking_config=_thinking_config(provider.model),
+            )
+            with _gemini_client(provider) as client:
+                response = client.models.generate_content(
+                    model=provider.model, contents=user, config=config
+                )
+                text = response.text or ""
     except LLMError:
         raise
     except Exception as exc:
         raise _request_error(exc) from exc
 
-    text = (response.text or "").strip()
-    if not text:
+    if not isinstance(text, str) or not text.strip():
         raise LLMError("LLM returned an empty response.")
 
-    return _extract_first_json_object(text)
+    return _extract_first_json_object(text.strip())
 
 
 def call_text_stream(
@@ -131,32 +244,31 @@ def call_text_stream(
     max_tokens: int | None = None,
     temperature: float = 0.6,
 ) -> Iterator[str]:
-    """Stream a text response from Gemini, chunk by chunk.
+    """Stream a text response from the active provider, chunk by chunk.
 
     Yields successive `str` chunks as soon as the model produces them. The full
     response is the concatenation of all chunks. Used for the "watch the AI
     solve" feature where we want the student to see the model think in real time.
     """
-    if not is_available():
-        raise LLMError("LLM not configured.")
-
-    config = genai_types.GenerateContentConfig(
-        system_instruction=system,
-        max_output_tokens=max_tokens or settings.llm_max_tokens,
-        temperature=temperature,
-        thinking_config=_thinking_config(),
-    )
-
     try:
-        stream = _get_client().models.generate_content_stream(
-            model=settings.llm_model,
-            contents=user,
-            config=config,
-        )
-        for chunk in stream:
-            text = getattr(chunk, "text", None)
-            if text:
-                yield text
+        provider = active_provider()
+        if not provider.enabled:
+            raise LLMError("AI is not configured.")
+        if provider.protocol == "openai":
+            yield from _openai_stream(provider, system, user, max_tokens)
+        else:
+            config = genai_types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=max_tokens or settings.llm_max_tokens,
+                temperature=temperature,
+                thinking_config=_thinking_config(provider.model),
+            )
+            with _gemini_client(provider) as client:
+                for chunk in client.models.generate_content_stream(
+                    model=provider.model, contents=user, config=config
+                ):
+                    if chunk.text:
+                        yield chunk.text
     except LLMError:
         raise
     except Exception as exc:
@@ -216,4 +328,6 @@ def _extract_first_json_object(text: str) -> dict[str, Any]:
                         break  # try the next opening brace
         start = text.find("{", start + 1)
 
-    raise LLMError("Gemini returned an invalid structured response. Try again.")
+    raise LLMError(
+        "The AI provider returned an invalid structured response. Try again."
+    )

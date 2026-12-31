@@ -244,6 +244,12 @@ npm run dev
 
 Vite's dev server hosts the SPA at <http://localhost:5173> and proxies `/api/*` to `http://127.0.0.1:8001` (see [`vite.config.js`](vite.config.js)), so no CORS dance is needed in development.
 
+### AI provider configuration
+
+Sign in as an administrator and open **AI Providers**. Add a provider using the Gemini native API or an OpenAI-compatible Chat Completions API, enter the base URL and API key, fetch the model list or enter a model ID, and test the connection. Save and activate the provider to use it for subsequent AI requests. The existing `.env` Gemini configuration remains available as a default provider.
+
+Saved providers and API keys are stored on the backend in the ignored `backend/.ai-providers.json` file (or `AI_PROVIDERS_FILE` if set). Keep that file private and back it up with the server configuration. With Docker Compose, the `ai_config` volume persists this configuration across container replacement. Students cannot read or change provider settings.
+
 ---
 
 ## Deploy to AWS EC2

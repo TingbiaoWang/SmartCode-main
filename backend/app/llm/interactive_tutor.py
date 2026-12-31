@@ -92,7 +92,7 @@ def teach(payload: TutorInput) -> TutorTurn:
         log.info("LLM unavailable, returning offline notice")
         return TutorTurn(
             tutor_response=(
-                "Gemini is not configured. Set GOOGLE_API_KEY to enable the AI tutor. "
+                "AI is not configured. Ask an administrator to configure an AI provider. "
                 "You can use the cheatsheet drawer on the left for syntax help."
             ),
             step_index=_last_step_index(payload.history),

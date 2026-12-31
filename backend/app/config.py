@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     llm_max_tokens: int = 4096
     llm_timeout_seconds: int = Field(default=30, ge=5, le=120)
     llm_retry_attempts: int = Field(default=2, ge=1, le=3)
+    ai_providers_file: Path = (
+        Path(__file__).resolve().parent.parent / ".ai-providers.json"
+    )
 
     # Docker isolates untrusted submissions from the host. Local mode is useful
     # for development on machines without Docker.

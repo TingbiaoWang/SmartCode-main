@@ -9,6 +9,7 @@ from .config import settings
 from .sandbox.execution import ExecutionUnavailable
 from .routers import (
     admin,
+    ai_providers,
     auth,
     course,
     diagnostic,
@@ -57,6 +58,7 @@ app.include_router(course.router, prefix="/api")
 
 # Admin
 app.include_router(admin.router, prefix="/api")
+app.include_router(ai_providers.router, prefix="/api")
 
 
 # ---------------------------------------------------------------------------
@@ -87,8 +89,12 @@ if _frontend_dist and _frontend_dist.is_dir():
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not Found")
         # Serve an exact asset if it exists (favicon, vite.svg, etc.)
-        candidate = _frontend_dist / full_path
-        if full_path and candidate.is_file():
+        candidate = (_frontend_dist / full_path).resolve()
+        if (
+            full_path
+            and candidate.is_relative_to(_frontend_dist)
+            and candidate.is_file()
+        ):
             return FileResponse(str(candidate))
         # Otherwise hand back index.html so the React router can take over.
         index = _frontend_dist / "index.html"

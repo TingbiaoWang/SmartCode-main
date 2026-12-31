@@ -169,11 +169,13 @@ def evaluate_submission(
         except llm_client.LLMError as exc:
             result.ai_message = str(exc)
         except Exception:
-            log.warning("Gemini review returned unusable data.")
-            result.ai_message = "Gemini could not complete the code review. Try again."
+            log.warning("AI review returned unusable data.")
+            result.ai_message = (
+                "The AI provider could not complete the code review. Try again."
+            )
     else:
         result.ai_message = (
-            "Gemini is not configured. Set GOOGLE_API_KEY to enable AI review."
+            "AI is not configured. Ask an administrator to configure an AI provider."
         )
 
     cheat = _detect_lucky_coincidence(inp.code)
@@ -232,7 +234,7 @@ def _overlay_sandbox(
         cases.append(case)
 
     if not consistent:
-        baseline.ai_message = "Gemini returned inconsistent test feedback. The measured Python results are shown below."
+        baseline.ai_message = "The AI provider returned inconsistent test feedback. The measured Python results are shown below."
         return baseline
 
     score = round(
@@ -477,7 +479,7 @@ def _evaluate_with_llm(
     metrics = ("score_edge_cases", "score_code_quality", "score_time_complexity")
     if not all(isinstance(raw.get(metric), (int, float)) for metric in metrics):
         raise llm_client.LLMError(
-            "Gemini did not return complete code review scores. Try again."
+            "The AI provider did not return complete code review scores. Try again."
         )
 
     total = len(inp.cases)
@@ -495,7 +497,7 @@ def _evaluate_with_llm(
         snap = cases_by_idx.get(idx)
         if snap is None or idx in seen:
             raise llm_client.LLMError(
-                "Gemini returned invalid or duplicate case IDs. Try again."
+                "The AI provider returned invalid or duplicate case IDs. Try again."
             )
         if not isinstance(entry.get("passed"), bool):
             continue
@@ -524,7 +526,7 @@ def _evaluate_with_llm(
         )
     if seen != set(cases_by_idx):
         raise llm_client.LLMError(
-            "Gemini did not return feedback for every test case. Try again."
+            "The AI provider did not return feedback for every test case. Try again."
         )
     cases_out.sort(key=lambda c: c.case_index)
 

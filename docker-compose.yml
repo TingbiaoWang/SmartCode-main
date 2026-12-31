@@ -42,8 +42,11 @@ services:
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
       LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-4096}
+      AI_PROVIDERS_FILE: /app/config/ai-providers.json
     ports:
       - "8001:8001"
+    volumes:
+      - ai_config:/app/config
     depends_on:
       db:
         condition: service_healthy
@@ -64,3 +67,4 @@ services:
 
 volumes:
   db_data:
+  ai_config:

@@ -1192,7 +1192,7 @@ function TestResultView({ runResult, running, reviewMode }) {
       {runResult.source === 'llm' && <AiEvaluationPanel result={runResult} />}
       {runResult.source === 'heuristic' && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          <p>{runResult.ai_message || 'Gemini detailed evaluation did not complete.'}</p>
+          <p>{runResult.ai_message || 'Detailed AI evaluation did not complete.'}</p>
           <p className="mt-1">{`${runResult.passed_count}/${runResult.total_count} Python tests passed.`}</p>
         </div>
       )}
